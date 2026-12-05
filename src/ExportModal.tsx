@@ -67,6 +67,8 @@ export function ExportModal({ pages, sources, onClose, onSaved }: Props) {
     <Modal
       open
       onOpenChange={(open) => { if (!open && !busy) onClose(); }}
+      dismissible={!busy}
+      closeButton={!busy}
       title="PDFを書き出す"
       className="export-dialog"
       footer={(

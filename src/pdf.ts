@@ -29,12 +29,12 @@ export async function readSource(file: File): Promise<{ source: Source; pages: P
     throw new Error('PDFファイルを選んでください。');
   }
   const bytes = await file.arrayBuffer();
-  const original = await PDFDocument.load(bytes, { updateMetadata: false }).catch((error: Error) => {
-    if (error.name === 'EncryptedPDFError') {
-      throw new Error('保護されたPDFです。保護を解除したファイルを選んでください。');
-    }
+  const original = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true }).catch(() => {
     throw new Error('PDFを読み込めません。ファイルが壊れている可能性があります。');
   });
+  if (original.isEncrypted) {
+    throw new Error('保護されたPDFです。保護を解除したファイルを選んでください。');
+  }
 
   const task = openDocument(bytes);
   try {

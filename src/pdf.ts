@@ -1,0 +1,178 @@
+import { AnnotationMode, GlobalWorkerOptions, getDocument, type PDFDocumentProxy } from 'pdfjs-dist';
+import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { PDFDocument, PDFName, degrees, type PDFPage } from 'pdf-lib';
+import { bookletFaces, fitPage, type Binding, type PageRef } from './layout.ts';
+
+GlobalWorkerOptions.workerSrc = workerUrl;
+const assets = new URL('./pdfjs/', window.location.href).href;
+
+export interface Source {
+  id: string;
+  file: File;
+  document: PDFDocumentProxy;
+  dispose: () => Promise<void>;
+}
+
+function openDocument(bytes: ArrayBuffer) {
+  return getDocument({
+    data: new Uint8Array(bytes),
+    cMapUrl: assets + 'cmaps/',
+    cMapPacked: true,
+    standardFontDataUrl: assets + 'standard_fonts/',
+    wasmUrl: assets + 'wasm/',
+    iccUrl: assets + 'iccs/',
+  });
+}
+
+export async function readSource(file: File): Promise<{ source: Source; pages: PageRef[] }> {
+  if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') {
+    throw new Error('PDFファイルを選んでください。');
+  }
+  const bytes = await file.arrayBuffer();
+  const original = await PDFDocument.load(bytes, { updateMetadata: false }).catch((error: Error) => {
+    if (error.name === 'EncryptedPDFError') {
+      throw new Error('保護されたPDFです。保護を解除したファイルを選んでください。');
+    }
+    throw new Error('PDFを読み込めません。ファイルが壊れている可能性があります。');
+  });
+
+  const task = openDocument(bytes);
+  try {
+    const document = await task.promise;
+    if (document.numPages !== original.getPageCount() || document.numPages === 0) {
+      throw new Error('ページを読み込めません。');
+    }
+
+    const id = crypto.randomUUID();
+    const pages: PageRef[] = [];
+    for (let index = 0; index < document.numPages; index += 1) {
+      const page = await document.getPage(index + 1);
+      const { width, height } = page.getViewport({ scale: 1 });
+      if (![width, height].every((size) => Number.isFinite(size) && size > 0)) {
+        throw new Error('有効なページ寸法を取得できません。');
+      }
+      pages.push({ id: `${id}:${index}`, fileId: id, index, width, height });
+    }
+    return { source: { id, file, document, dispose: () => task.destroy() }, pages };
+  } catch (error) {
+    await task.destroy().catch(() => {});
+    if (error instanceof Error && error.name === 'PasswordException') {
+      throw new Error('パスワード付きPDFです。保護を解除したファイルを選んでください。');
+    }
+    throw new Error('ページを読み込めません。ファイルが壊れている可能性があります。');
+  }
+}
+
+async function printableImage(source: Source, ref: PageRef, scale: number) {
+  const page = await source.document.getPage(ref.index + 1);
+  const resolution = Math.min(300 / 72 * scale, 8192 / Math.max(ref.width, ref.height));
+  const viewport = page.getViewport({ scale: resolution });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.ceil(viewport.width));
+  canvas.height = Math.max(1, Math.ceil(viewport.height));
+  try {
+    await page.render({ canvas, viewport, intent: 'print', annotationMode: AnnotationMode.ENABLE }).promise;
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error('ページを画像に変換できません。');
+    return await blob.arrayBuffer();
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+
+export type ExportMode = { type: 'normal' } | {
+  type: 'booklet';
+  binding: Binding;
+  width: number;
+  height: number;
+};
+
+export async function exportPdf(
+  pages: PageRef[],
+  sources: ReadonlyMap<string, Source>,
+  mode: ExportMode,
+  progress: (completed: number) => void,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const destination = await PDFDocument.create();
+  const originals = new Map<string, PDFDocument>();
+  let completed = 0;
+
+  async function withPage(
+    ref: PageRef,
+    use: (source: Source, original: PDFDocument, annotations: boolean) => Promise<void>,
+  ) {
+    const source = sources.get(ref.fileId)!;
+    try {
+      let original = originals.get(source.id);
+      if (!original) {
+        original = await PDFDocument.load(await source.file.arrayBuffer(), { updateMetadata: false });
+        originals.set(source.id, original);
+      }
+      const proxy = await source.document.getPage(ref.index + 1);
+      const annotations = await proxy.getAnnotations({ intent: 'print' });
+      await use(source, original, annotations.length > 0);
+      progress(++completed);
+    } catch (error) {
+      console.error(error);
+      throw new Error(`${source.file.name} の ${ref.index + 1} ページを書き出せませんでした。`);
+    }
+  }
+
+  if (mode.type === 'normal') {
+    for (const ref of pages) {
+      await withPage(ref, async (source, original, annotations) => {
+        if (annotations) {
+          const image = await destination.embedPng(await printableImage(source, ref, 1));
+          destination.addPage([ref.width, ref.height]).drawImage(image, {
+            x: 0, y: 0, width: ref.width, height: ref.height,
+          });
+          return;
+        }
+        const [page] = await destination.copyPages(original, [ref.index]);
+        page.node.delete(PDFName.of('Annots'));
+        page.node.delete(PDFName.of('AA'));
+        destination.addPage(page);
+      });
+    }
+  } else {
+    for (const face of bookletFaces(pages, mode.binding)) {
+      const sheet = destination.addPage([mode.width * 2, mode.height]);
+      for (const [position, ref] of face.entries()) {
+        if (!ref) continue;
+        const fit = fitPage(ref, mode.width, mode.height);
+        const x = position * mode.width + fit.x;
+        await withPage(ref, async (source, original, annotations) => {
+          if (annotations) {
+            const image = await destination.embedPng(await printableImage(source, ref, fit.scale));
+            sheet.drawImage(image, { x, y: fit.y, width: fit.width, height: fit.height });
+            return;
+          }
+          await drawVectorPage(destination, sheet, original.getPage(ref.index), source, ref, x, fit.y, fit.scale);
+        });
+      }
+    }
+  }
+
+  return new Uint8Array(await destination.save());
+}
+
+async function drawVectorPage(
+  destination: PDFDocument, sheet: PDFPage, original: PDFPage, source: Source, ref: PageRef,
+  x: number, y: number, scale: number,
+) {
+  if (!original.node.Contents()) return; // A blank PDF page may have no content stream.
+  const page = await source.document.getPage(ref.index + 1);
+  const [left, bottom, right, top] = page.view;
+  const embedded = await destination.embedPage(original, { left, bottom, right, top });
+  const rotation = page.rotate;
+  const outputScale = scale * page.userUnit;
+
+  // PDF rotation is clockwise. The offsets put the rotated bounding box back in its slot.
+  sheet.drawPage(embedded, {
+    x: x + (rotation === 180 || rotation === 270 ? ref.width * scale : 0),
+    y: y + (rotation === 90 || rotation === 180 ? ref.height * scale : 0),
+    xScale: outputScale,
+    yScale: outputScale,
+    rotate: degrees(-rotation),
+  });
+}

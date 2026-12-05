@@ -1,0 +1,414 @@
+import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import {
+  closestCenter, DndContext, DragOverlay, KeyboardSensor, PointerSensor, pointerWithin, useDroppable,
+  useSensor, useSensors, type CollisionDetection, type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  rectSortingStrategy, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import { Button, Menu, Progress, Toolbar } from 'glisse';
+import {
+  ArrowDown, ArrowUp, Download, Files, FileText, GripVertical, Layers3, Plus,
+  Redo2, ShieldCheck, Trash2, Undo2, Upload, X,
+} from 'lucide-react';
+import { fileOrder, moveFile, movePage, type PageRef } from './layout.ts';
+import { readSource, type Source } from './pdf.ts';
+import { Thumbnail } from './Thumbnail.tsx';
+import { ExportModal } from './ExportModal.tsx';
+import './style.css';
+
+type ItemKind = 'file' | 'page';
+type DragItem = { id: string; kind: ItemKind };
+type History = { past: PageRef[][]; current: PageRef[]; future: PageRef[][] };
+type Operation = { previous?: () => void; next?: () => void; remove: () => void };
+const trashId = 'trash';
+const colorCount = 6;
+
+function useItem(id: string, kind: ItemKind, disabled: boolean) {
+  const item = useSortable({ id, data: { kind }, disabled });
+  const style = {
+    transform: CSS.Transform.toString(item.transform),
+    transition: item.transition,
+  };
+  return { ...item, style };
+}
+
+function Actions({ name, operation }: { name: string; operation: Operation }) {
+  return <Menu aria-label={`${name} の操作`} items={[
+    { label: '前へ移動', icon: <ArrowUp />, onSelect: operation.previous, disabled: !operation.previous },
+    { label: '後ろへ移動', icon: <ArrowDown />, onSelect: operation.next, disabled: !operation.next },
+    'separator',
+    { label: '削除', icon: <Trash2 />, onSelect: operation.remove, destructive: true },
+  ]} />;
+}
+
+function FileRow({ source, count, order, operation, disabled, mark }: {
+  source: Source; count: number; order: number; operation: Operation; disabled: boolean; mark?: string;
+}) {
+  const item = useItem(source.id, 'file', disabled);
+  return (
+    <li ref={item.setNodeRef} style={item.style}
+      className={`file-row ${item.isDragging ? 'drag-source' : ''} ${mark ?? ''}`}>
+      <button type="button" className="grip file-grip" ref={item.setActivatorNodeRef}
+        {...item.attributes} {...item.listeners} disabled={disabled}
+        aria-label={`ファイルを移動 ${source.file.name}`}><GripVertical size={17} /></button>
+      <span className={`file-icon hue-${order}`}><FileText size={17} /></span>
+      <span className="file-details">
+        <strong title={source.file.name}>{source.file.name}</strong>
+        <small>{count}ページ</small>
+      </span>
+      <Actions name={source.file.name} operation={operation} />
+    </li>
+  );
+}
+
+function PageCard({ page, position, source, order, operation, disabled, mark }: {
+  page: PageRef; position: number; source: Source; order: number; operation: Operation; disabled: boolean; mark?: string;
+}) {
+  const item = useItem(page.id, 'page', disabled);
+  const pageShape: CSSProperties = {
+    aspectRatio: `${page.width} / ${page.height}`,
+    width: `min(100%, ${174 * page.width / page.height}px)`,
+  };
+  return (
+    <li ref={item.setNodeRef} style={item.style}
+      className={`page-card ${item.isDragging ? 'drag-source' : ''} ${mark ?? ''}`}>
+      <div className="card-head">
+        <span className="page-position" aria-label={`出力順 ${position}`}>{position}</span>
+        <Actions name={`ページ ${position}`} operation={operation} />
+      </div>
+      <button type="button" className="page-grip" ref={item.setActivatorNodeRef}
+        {...item.attributes} {...item.listeners} disabled={disabled}
+        aria-label={`ページを移動 ${position}、${source.file.name}の${page.index + 1}ページ`}>
+        <span className="page-paper" style={pageShape}><Thumbnail source={source} page={page} /></span>
+      </button>
+      <div className="card-meta">
+        <span className={`color-dot hue-${order}`} />
+        <span className="card-file" title={source.file.name}>{source.file.name}</span>
+        <span className="original-page">p. {page.index + 1}</span>
+      </div>
+    </li>
+  );
+}
+
+function Trash({ dragging }: { dragging: boolean }) {
+  const { isOver, setNodeRef } = useDroppable({ id: trashId });
+  return <div ref={setNodeRef} className={`trash-target ${dragging ? 'trash-active' : ''} ${isOver ? 'trash-over' : ''}`}>
+    <Trash2 size={18} /><span>{isOver ? '離して削除' : 'ここにドロップして削除'}</span>
+  </div>;
+}
+
+function EmptyState({ add, busy }: { add: () => void; busy: boolean }) {
+  return (
+    <div className="empty">
+      <div className="paper-illustration" aria-hidden="true">
+        <span className="paper-orbit" />
+        <span className="paper-back" />
+        <span className="paper-mid" />
+        <span className="paper-front"><FileText size={39} strokeWidth={1.55} /></span>
+        <span className="paper-upload"><Upload size={19} strokeWidth={2.2} /></span>
+      </div>
+      <h2>PDFをここにドロップ</h2>
+      <p>複数のPDFを選んで、ページを並べ替えられます。</p>
+      <Button variant="filled" size="lg" icon={<Plus />} onClick={add} loading={busy}>PDFを選ぶ</Button>
+    </div>
+  );
+}
+
+const collisionDetection: CollisionDetection = (args) => {
+  const kind = args.active.data.current?.kind;
+  const sortable = args.droppableContainers.filter((container) => container.data.current?.kind === kind);
+  if (args.pointerCoordinates) {
+    const trash = args.droppableContainers.filter((container) => container.id === trashId);
+    const hits = pointerWithin({ ...args, droppableContainers: trash });
+    if (hits.length) return hits;
+    return pointerWithin({ ...args, droppableContainers: sortable });
+  }
+  return closestCenter({ ...args, droppableContainers: sortable });
+};
+
+function App() {
+  const [history, setHistory] = useState<History>({ past: [], current: [], future: [] });
+  const [importing, setImporting] = useState<{ completed: number; total: number } | null>(null);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [notice, setNotice] = useState('');
+  const [dragItem, setDragItem] = useState<DragItem | null>(null);
+  const [over, setOver] = useState('');
+  const [dropping, setDropping] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const sources = useRef(new Map<string, Source>()).current;
+  const palette = useRef(new Map<string, number>()).current;
+  const input = useRef<HTMLInputElement>(null);
+  const dragDepth = useRef(0);
+  const importLock = useRef(false);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  const pages = history.current;
+  const files = fileOrder(pages);
+  const pageIds = pages.map((page) => page.id);
+  const disabled = Boolean(importing || exportOpen);
+  const counts = new Map<string, number>();
+  for (const page of pages) counts.set(page.fileId, (counts.get(page.fileId) ?? 0) + 1);
+
+  useEffect(() => {
+    const keep = new Set([...history.past, history.current, ...history.future].flatMap(fileOrder));
+    if (importing || exportOpen) return;
+    for (const [id, source] of sources) {
+      if (!keep.has(id)) {
+        sources.delete(id);
+        palette.delete(id);
+        void source.dispose().catch(() => {});
+      }
+    }
+  }, [history, importing, exportOpen, sources, palette]);
+
+  function commit(edit: (previous: PageRef[]) => PageRef[]) {
+    setHistory((previous) => {
+      const current = edit(previous.current);
+      if (current === previous.current) return previous;
+      return { current, past: [...previous.past.slice(-29), previous.current], future: [] };
+    });
+  }
+
+  function undo() {
+    if (disabled) return;
+    setHistory((previous) => {
+      const current = previous.past.at(-1);
+      if (!current) return previous;
+      return { current, past: previous.past.slice(0, -1), future: [previous.current, ...previous.future] };
+    });
+    setNotice('直前の操作を取り消しました');
+  }
+
+  function redo() {
+    if (disabled) return;
+    setHistory((previous) => {
+      const [current, ...future] = previous.future;
+      if (!current) return previous;
+      return { current, past: [...previous.past, previous.current], future };
+    });
+    setNotice('操作をやり直しました');
+  }
+
+  function remove(item: DragItem) {
+    if (disabled) return;
+    commit((current) => current.filter((page) => (item.kind === 'file' ? page.fileId : page.id) !== item.id));
+    setNotice(item.kind === 'file' ? 'ファイルを削除しました' : 'ページを削除しました');
+  }
+
+  function move(item: DragItem, target: string) {
+    if (disabled || item.id === target) return;
+    commit((current) => item.kind === 'file' ? moveFile(current, item.id, target) : movePage(current, item.id, target));
+    setNotice(item.kind === 'file' ? 'ファイルを移動しました' : 'ページを移動しました');
+  }
+
+  function operations(id: string, kind: ItemKind, order: string[]): Operation {
+    const index = order.indexOf(id);
+    const item = { id, kind };
+    return {
+      previous: index > 0 ? () => move(item, order[index - 1]) : undefined,
+      next: index < order.length - 1 ? () => move(item, order[index + 1]) : undefined,
+      remove: () => remove(item),
+    };
+  }
+
+  async function addFiles(incoming: File[]) {
+    if (!incoming.length || importLock.current || exportOpen) return;
+    importLock.current = true;
+    setErrors([]);
+    setNotice('');
+    setImporting({ completed: 0, total: incoming.length });
+    const added: PageRef[] = [];
+    const failures: string[] = [];
+    let count = 0;
+    for (const [index, file] of incoming.entries()) {
+      try {
+        const { source, pages: imported } = await readSource(file);
+        palette.set(source.id, sources.size % colorCount);
+        sources.set(source.id, source);
+        added.push(...imported);
+        count += 1;
+      } catch (error) {
+        failures.push(`${file.name} — ${error instanceof Error ? error.message : '読み込めません。'}`);
+      }
+      setImporting({ completed: index + 1, total: incoming.length });
+    }
+    if (added.length) {
+      commit((current) => [...current, ...added]);
+      setNotice(`${count}ファイル、${added.length}ページを追加しました`);
+    }
+    setErrors(failures);
+    importLock.current = false;
+    setImporting(null);
+  }
+
+  function resetDrag() {
+    setDragItem(null);
+    setOver('');
+  }
+
+  function endDrag(event: DragEndEvent) {
+    const { active, over: destination } = event;
+    resetDrag();
+    if (!destination) return;
+    const item = { id: String(active.id), kind: active.data.current?.kind as ItemKind };
+    if (destination.id === trashId) remove(item);
+    else if (destination.data.current?.kind === item.kind) move(item, String(destination.id));
+  }
+
+  function mark(id: string, kind: ItemKind, order: string[]) {
+    if (dragItem?.kind !== kind || over !== id || dragItem.id === id) return;
+    const after = order.indexOf(dragItem.id) < order.indexOf(id);
+    return `drop-${after ? 'after' : 'before'}`;
+  }
+
+  function handleFileDrop(event: DragEvent) {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    dragDepth.current = 0;
+    setDropping(false);
+    void addFiles(Array.from(event.dataTransfer.files));
+  }
+
+  const chooseFiles = () => input.current?.click();
+  const openExport = () => { if (pages.length && !disabled) setExportOpen(true); };
+  let overlay: ReactNode;
+  if (dragItem) {
+    overlay = dragItem.kind === 'file'
+      ? <><FileText size={19} />{sources.get(dragItem.id)?.file.name}</>
+      : <><GripVertical size={19} />{pageIds.indexOf(dragItem.id) + 1} ページ目</>;
+  }
+
+  return (
+    <div className="app"
+      onDragEnter={(event) => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        dragDepth.current += 1;
+        if (!disabled) setDropping(true);
+      }}
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = disabled ? 'none' : 'copy';
+      }}
+      onDragLeave={(event) => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (!dragDepth.current) setDropping(false);
+      }}
+      onDrop={handleFileDrop}
+      onKeyDown={(event) => {
+        if ((!event.ctrlKey && !event.metaKey) || event.key.toLowerCase() !== 'z' || disabled) return;
+        if (event.shiftKey && history.future.length) {
+          event.preventDefault();
+          redo();
+        } else if (!event.shiftKey && history.past.length) {
+          event.preventDefault();
+          undo();
+        }
+      }}>
+      <div data-glisse-backdrop className="ambient" aria-hidden="true" />
+      <input ref={input} data-testid="file-input" className="visually-hidden" type="file" accept=".pdf,application/pdf" multiple
+        tabIndex={-1} aria-label="PDFファイルを選択"
+        onChange={(event) => {
+          const selected = Array.from(event.currentTarget.files ?? []);
+          event.currentTarget.value = '';
+          void addFiles(selected);
+        }} />
+
+      <header className="app-header">
+        <div className="header-content">
+          <div className="identity"><span className="brand-mark"><Layers3 size={22} strokeWidth={1.9} /></span>
+            <h1>PDF並べ替え</h1>
+          </div>
+          <Toolbar className="header-actions" aria-label="編集ツール" items={[
+            [
+              { label: '元に戻す', icon: <Undo2 />, onSelect: undo, disabled: disabled || !history.past.length },
+              { label: 'やり直す', icon: <Redo2 />, onSelect: redo, disabled: disabled || !history.future.length },
+            ],
+            <Button key="add" icon={<Plus />} onClick={chooseFiles} disabled={disabled}>PDFを追加</Button>,
+            <Button key="export" variant="filled" icon={<Download />} onClick={openExport} disabled={disabled || !pages.length}>書き出し</Button>,
+          ]} />
+        </div>
+      </header>
+
+      <DndContext sensors={sensors} collisionDetection={collisionDetection}
+        onDragStart={({ active }) => setDragItem({ id: String(active.id), kind: active.data.current?.kind as ItemKind })}
+        onDragOver={({ over: destination }) => setOver(String(destination?.id ?? ''))}
+        onDragEnd={endDrag} onDragCancel={resetDrag}
+        accessibility={{
+          screenReaderInstructions: {
+            draggable: 'スペースキーで移動を開始し、矢印キーで位置を選びます。スペースキーで確定、Escapeキーで中止します。',
+          },
+          announcements: {
+            onDragStart: () => '移動を開始しました。',
+            onDragOver: ({ over: destination }) => destination ? '移動先を選びました。' : undefined,
+            onDragEnd: ({ over: destination }) => destination ? '移動を確定しました。' : '移動を中止しました。',
+            onDragCancel: () => '移動を中止しました。',
+          },
+        }}>
+        <div className="workspace">
+          <aside className="file-panel" aria-label="ファイル一覧">
+            <div className="panel-title"><Files size={18} /><h2>ファイル</h2><span>{files.length}</span></div>
+            {files.length ? (
+              <SortableContext items={files} strategy={verticalListSortingStrategy}>
+                <ul className="file-list">
+                  {files.map((id) => <FileRow key={id} source={sources.get(id)!} count={counts.get(id)!}
+                    order={palette.get(id)!} disabled={disabled} operation={operations(id, 'file', files)}
+                    mark={mark(id, 'file', files)} />)}
+                </ul>
+              </SortableContext>
+            ) : <p className="file-placeholder">追加したPDFがここに表示されます。</p>}
+            {files.length > 0 && <p className="file-hint">ファイルを移動すると、そのファイルのページがまとまります。</p>}
+          </aside>
+
+          <main className={`page-panel ${dropping ? 'drop-files' : ''}`}>
+            <div className="panel-title page-panel-title">
+              <Layers3 size={18} /><h2>ページ順</h2><span>{pages.length}ページ</span>
+            </div>
+            {errors.length > 0 && <div className="import-errors" role="alert">
+              <div><strong>読み込めなかったファイル</strong>
+                <ul>{errors.map((error, index) => <li key={index}>{error}</li>)}</ul></div>
+              <Button icon={<X />} aria-label="エラー表示を閉じる" size="sm" onClick={() => setErrors([])} />
+            </div>}
+            {importing && <div className="import-progress" role="status">
+              <Progress value={importing.completed} max={importing.total} aria-label="読み込み進捗" />
+              <span>PDFを読み込み中… {importing.completed} / {importing.total}</span>
+            </div>}
+            {pages.length ? (
+              <SortableContext items={pageIds} strategy={rectSortingStrategy}>
+                <ol className="page-grid">
+                  {pages.map((page, index) => <PageCard key={page.id} page={page} position={index + 1}
+                    source={sources.get(page.fileId)!} order={palette.get(page.fileId)!} disabled={disabled}
+                    operation={operations(page.id, 'page', pageIds)} mark={mark(page.id, 'page', pageIds)} />)}
+                </ol>
+              </SortableContext>
+            ) : <EmptyState add={chooseFiles} busy={Boolean(importing)} />}
+          </main>
+        </div>
+
+        <footer className="status-bar">
+          <div className="status-content">
+            <span className="local-status"><ShieldCheck size={16} />端末内で処理</span>
+            <span className="notice" role="status">{notice}</span>
+            <Trash dragging={Boolean(dragItem)} />
+          </div>
+        </footer>
+
+        <DragOverlay dropAnimation={null}>
+          {overlay && <div className="drag-preview">{overlay}</div>}
+        </DragOverlay>
+      </DndContext>
+
+      {exportOpen && <ExportModal pages={pages} sources={sources} onClose={() => setExportOpen(false)}
+        onSaved={(filename) => { setNotice(`${filename} のダウンロードを開始しました`); setExportOpen(false); }} />}
+    </div>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(<App />);

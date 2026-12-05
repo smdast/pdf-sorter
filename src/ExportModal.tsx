@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type CSSProperties } from 'react';
 import { Button, Modal, Progress, SegmentedControl, Select } from 'glisse';
 import { ChevronLeft, ChevronRight, Download, Printer } from 'lucide-react';
 import { bookletFaces, fitPage, sizeKey, sizeLabel, type Binding, type PageRef } from './layout.ts';
@@ -113,10 +113,11 @@ export function ExportModal({ pages, sources, onClose, onSaved }: Props) {
                     onClick={() => setFaceIndex(faceIndex + 1)} disabled={faceIndex === faces.length - 1} />
                 </div>
               </div>
-              <div className="sheet-container">
+              <div className="sheet-container" style={{
+                '--proof-width': `min(100%, ${250 * base.width * 2 / base.height}px)`,
+              } as CSSProperties}>
                 <div className="sheet" style={{
                   aspectRatio: `${base.width * 2} / ${base.height}`,
-                  width: `min(100%, ${250 * base.width * 2 / base.height}px)`,
                 }}>
                   {face.map((page, index) => {
                     const fit = page && fitPage(page, base.width, base.height);

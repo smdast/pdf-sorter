@@ -120,10 +120,10 @@ export function ExportModal({ pages, sources, onClose, onSaved }: Props) {
                   aspectRatio: `${base.width * 2} / ${base.height}`,
                 }}>
                   {face.map((page, index) => {
-                    const fit = page && fitPage(page, base.width, base.height);
+                    const fit = page?.kind === 'pdf' && fitPage(page, base.width, base.height);
                     return (
                       <div className="sheet-slot" key={index}>
-                        {page && fit ? (
+                        {page?.kind === 'pdf' && fit ? (
                           <div className="sheet-page" style={{
                             width: `${100 * fit.width / base.width}%`,
                             height: `${100 * fit.height / base.height}%`,
@@ -135,8 +135,8 @@ export function ExportModal({ pages, sources, onClose, onSaved }: Props) {
                 </div>
                 <div className="proof-labels">
                   {face.map((page, index) => (
-                    <span key={index} title={page ? sources.get(page.fileId)!.file.name : undefined}>
-                      {page ? `${pages.indexOf(page) + 1} ページ目` : '白紙'}
+                    <span key={index} title={page?.kind === 'pdf' ? sources.get(page.fileId)!.file.name : undefined}>
+                      {page ? `${pages.indexOf(page) + 1} ページ目${page.kind === 'blank' ? '（白紙）' : ''}` : '白紙'}
                     </span>
                   ))}
                 </div>

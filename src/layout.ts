@@ -1,26 +1,44 @@
-export interface PageRef {
+interface PageGeometry {
   id: string;
-  fileId: string;
-  index: number;
   width: number;
   height: number;
 }
 
+export interface PdfPageRef extends PageGeometry {
+  kind: 'pdf';
+  fileId: string;
+  index: number;
+}
+
+interface BlankPageRef extends PageGeometry {
+  kind: 'blank';
+}
+
+export type PageRef = PdfPageRef | BlankPageRef;
 export type Binding = 'left' | 'right';
 export type Face = [PageRef | null, PageRef | null];
 
 export function fileOrder(pages: readonly PageRef[]): string[] {
-  return [...new Set(pages.map((page) => page.fileId))];
+  return [...new Set(pages.flatMap((page) => page.kind === 'pdf' ? [page.fileId] : []))];
 }
 
-export function movePage(pages: PageRef[], id: string, targetId: string): PageRef[] {
-  const from = pages.findIndex((page) => page.id === id);
-  const to = pages.findIndex((page) => page.id === targetId);
-  if (from === -1 || to === -1 || from === to) return pages;
+export function movePages(pages: PageRef[], ids: ReadonlySet<string>, targetId: string, after: boolean): PageRef[] {
+  if (ids.has(targetId)) return pages;
+  const moving = pages.filter((page) => ids.has(page.id));
+  const remaining = pages.filter((page) => !ids.has(page.id));
+  const target = remaining.findIndex((page) => page.id === targetId);
+  if (!moving.length || target === -1) return pages;
 
-  const next = [...pages];
-  next.splice(to, 0, ...next.splice(from, 1));
-  return next;
+  const position = target + Number(after);
+  remaining.splice(position, 0, ...moving);
+  return remaining.every((page, index) => page === pages[index]) ? pages : remaining;
+}
+
+export function insertBlankPage(pages: PageRef[], id: string, afterId?: string): PageRef[] {
+  const anchor = pages.findIndex((page) => page.id === afterId);
+  const position = anchor < 0 ? pages.length : anchor + 1;
+  const { width, height } = pages[position - 1] ?? { width: 210 * 72 / 25.4, height: 297 * 72 / 25.4 };
+  return [...pages.slice(0, position), { id, kind: 'blank', width, height }, ...pages.slice(position)];
 }
 
 export function moveFile(pages: PageRef[], id: string, targetId: string): PageRef[] {
@@ -31,9 +49,12 @@ export function moveFile(pages: PageRef[], id: string, targetId: string): PageRe
 
   order.splice(to, 0, ...order.splice(from, 1));
   const nextFile = order[to + 1];
-  const moving = pages.filter((page) => page.fileId === id);
-  const remaining = pages.filter((page) => page.fileId !== id);
-  const position = nextFile ? remaining.findIndex((page) => page.fileId === nextFile) : remaining.length;
+  const belongs = (page: PageRef) => page.kind === 'pdf' && page.fileId === id;
+  const moving = pages.filter(belongs);
+  const remaining = pages.filter((page) => !belongs(page));
+  const position = nextFile
+    ? remaining.findIndex((page) => page.kind === 'pdf' && page.fileId === nextFile)
+    : remaining.length;
   return [...remaining.slice(0, position), ...moving, ...remaining.slice(position)];
 }
 

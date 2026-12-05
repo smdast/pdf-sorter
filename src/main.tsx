@@ -11,9 +11,9 @@ import { CSS } from '@dnd-kit/utilities';
 import { Button, Menu, Progress, Toolbar } from 'glisse';
 import {
   ArrowDown, ArrowUp, Download, Files, FileText, GripVertical, Layers3, Plus,
-  Redo2, ShieldCheck, Trash2, Undo2, Upload, X,
+  Redo2, Trash2, Undo2, Upload, X,
 } from 'lucide-react';
-import { fileOrder, moveFile, movePage, type PageRef } from './layout.ts';
+import { fileOrder, insertBlankPage, moveFile, movePages, type PageRef } from './layout.ts';
 import { readSource, type Source } from './pdf.ts';
 import { Thumbnail } from './Thumbnail.tsx';
 import { ExportModal } from './ExportModal.tsx';
@@ -64,8 +64,9 @@ function FileRow({ source, count, order, operation, disabled, mark }: {
   );
 }
 
-function PageCard({ page, position, source, order, operation, disabled, mark }: {
-  page: PageRef; position: number; source: Source; order: number; operation: Operation; disabled: boolean; mark?: string;
+function PageCard({ page, position, source, order, operation, disabled, mark, selected, groupDragging, onSelect }: {
+  page: PageRef; position: number; source?: Source; order?: number; operation: Operation;
+  disabled: boolean; mark?: string; selected: boolean; groupDragging: boolean; onSelect: (range: boolean) => void;
 }) {
   const item = useItem(page.id, 'page', disabled);
   const pageShape: CSSProperties = {
@@ -73,21 +74,29 @@ function PageCard({ page, position, source, order, operation, disabled, mark }: 
     width: `min(100%, ${174 * page.width / page.height}px)`,
   };
   return (
-    <li ref={item.setNodeRef} style={item.style}
-      className={`page-card ${item.isDragging ? 'drag-source' : ''} ${mark ?? ''}`}>
+    <li ref={item.setNodeRef} style={groupDragging ? undefined : item.style}
+      className={`page-card ${selected ? 'page-selected' : ''} ${item.isDragging || (groupDragging && selected) ? 'drag-source' : ''} ${mark ?? ''}`}>
       <div className="card-head">
-        <span className="page-position" aria-label={`出力順 ${position}`}>{position}</span>
+        <div className="card-selection">
+          <label className="page-check" title="Shiftキーで範囲を選択">
+            <input type="checkbox" aria-label={`${position}ページ目を選択`} checked={selected} disabled={disabled}
+              onChange={(event) => onSelect(event.nativeEvent instanceof MouseEvent && event.nativeEvent.shiftKey)} />
+          </label>
+          <span className="page-position" aria-label={`出力順 ${position}`}>{position}</span>
+        </div>
         <Actions name={`ページ ${position}`} operation={operation} />
       </div>
       <button type="button" className="page-grip" ref={item.setActivatorNodeRef}
         {...item.attributes} {...item.listeners} disabled={disabled}
-        aria-label={`ページを移動 ${position}、${source.file.name}の${page.index + 1}ページ`}>
-        <span className="page-paper" style={pageShape}><Thumbnail source={source} page={page} /></span>
+        aria-label={`ページを移動 ${position}、${page.kind === 'pdf' && source ? `${source.file.name}の${page.index + 1}ページ` : '白紙'}`}>
+        <span className="page-paper" style={pageShape}>
+          {page.kind === 'pdf' && source ? <Thumbnail source={source} page={page} /> : <span className="blank-paper">白紙</span>}
+        </span>
       </button>
       <div className="card-meta">
-        <span className={`color-dot hue-${order}`} />
-        <span className="card-file" title={source.file.name}>{source.file.name}</span>
-        <span className="original-page">p. {page.index + 1}</span>
+        <span className={`color-dot ${order === undefined ? 'blank-dot' : `hue-${order}`}`} />
+        <span className="card-file" title={source?.file.name}>{source?.file.name ?? '白紙'}</span>
+        {page.kind === 'pdf' && <span className="original-page">p. {page.index + 1}</span>}
       </div>
     </li>
   );
@@ -95,8 +104,9 @@ function PageCard({ page, position, source, order, operation, disabled, mark }: 
 
 function Trash({ dragging }: { dragging: boolean }) {
   const { isOver, setNodeRef } = useDroppable({ id: trashId });
-  return <div ref={setNodeRef} className={`trash-target ${dragging ? 'trash-active' : ''} ${isOver ? 'trash-over' : ''}`}>
-    <Trash2 size={18} /><span>{isOver ? '離して削除' : 'ここにドロップして削除'}</span>
+  return <div ref={setNodeRef} aria-hidden="true"
+    className={`trash-target ${dragging ? 'trash-active' : ''} ${isOver ? 'trash-over' : ''}`}>
+    <Trash2 size={24} />
   </div>;
 }
 
@@ -117,9 +127,11 @@ function EmptyState({ add, busy }: { add: () => void; busy: boolean }) {
   );
 }
 
-const collisionDetection: CollisionDetection = (args) => {
+function detectCollision(args: Parameters<CollisionDetection>[0], selected: ReadonlySet<string>) {
   const kind = args.active.data.current?.kind;
-  const sortable = args.droppableContainers.filter((container) => container.data.current?.kind === kind);
+  const group = kind === 'page' && selected.size > 1 && selected.has(String(args.active.id));
+  const sortable = args.droppableContainers.filter((container) =>
+    container.data.current?.kind === kind && (!group || !selected.has(String(container.id))));
   if (args.pointerCoordinates) {
     const trash = args.droppableContainers.filter((container) => container.id === trashId);
     const hits = pointerWithin({ ...args, droppableContainers: trash });
@@ -127,7 +139,7 @@ const collisionDetection: CollisionDetection = (args) => {
     return pointerWithin({ ...args, droppableContainers: sortable });
   }
   return closestCenter({ ...args, droppableContainers: sortable });
-};
+}
 
 function App() {
   const [history, setHistory] = useState<History>({ past: [], current: [], future: [] });
@@ -138,6 +150,8 @@ function App() {
   const [over, setOver] = useState('');
   const [dropping, setDropping] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const selectionAnchor = useRef<string | null>(null);
   const sources = useRef(new Map<string, Source>()).current;
   const palette = useRef(new Map<string, number>()).current;
   const input = useRef<HTMLInputElement>(null);
@@ -151,8 +165,15 @@ function App() {
   const files = fileOrder(pages);
   const pageIds = pages.map((page) => page.id);
   const disabled = Boolean(importing || exportOpen);
+  const groupDragging = dragItem?.kind === 'page' && selected.size > 1 && selected.has(dragItem.id);
+  const firstSelected = pageIds.findIndex((id) => selected.has(id));
+  const lastSelected = pageIds.findLastIndex((id) => selected.has(id));
+  const previousPage = firstSelected > 0 ? pageIds[firstSelected - 1] : undefined;
+  const nextPage = lastSelected >= 0 ? pageIds[lastSelected + 1] : undefined;
   const counts = new Map<string, number>();
-  for (const page of pages) counts.set(page.fileId, (counts.get(page.fileId) ?? 0) + 1);
+  for (const page of pages) {
+    if (page.kind === 'pdf') counts.set(page.fileId, (counts.get(page.fileId) ?? 0) + 1);
+  }
 
   useEffect(() => {
     const keep = new Set([...history.past, history.current, ...history.future].flatMap(fileOrder));
@@ -176,6 +197,7 @@ function App() {
 
   function undo() {
     if (disabled) return;
+    clearSelection();
     setHistory((previous) => {
       const current = previous.past.at(-1);
       if (!current) return previous;
@@ -186,6 +208,7 @@ function App() {
 
   function redo() {
     if (disabled) return;
+    clearSelection();
     setHistory((previous) => {
       const [current, ...future] = previous.future;
       if (!current) return previous;
@@ -194,16 +217,75 @@ function App() {
     setNotice('操作をやり直しました');
   }
 
-  function remove(item: DragItem) {
-    if (disabled) return;
-    commit((current) => current.filter((page) => (item.kind === 'file' ? page.fileId : page.id) !== item.id));
-    setNotice(item.kind === 'file' ? 'ファイルを削除しました' : 'ページを削除しました');
+  function clearSelection() {
+    selectionAnchor.current = null;
+    setSelected(new Set());
   }
 
-  function move(item: DragItem, target: string) {
+  function selectPage(id: string, range: boolean) {
+    const from = range ? pageIds.indexOf(selectionAnchor.current ?? '') : -1;
+    const to = pageIds.indexOf(id);
+    if (from === -1) selectionAnchor.current = id;
+    setSelected((previous) => {
+      const next = new Set(previous);
+      if (from !== -1) {
+        for (const selectedId of pageIds.slice(Math.min(from, to), Math.max(from, to) + 1)) next.add(selectedId);
+      } else if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }
+
+  function toggleAll() {
+    if (selected.size === pageIds.length) clearSelection();
+    else {
+      selectionAnchor.current = null;
+      setSelected(new Set(pageIds));
+    }
+  }
+
+  function addBlank() {
+    if (disabled) return;
+    const id = crypto.randomUUID();
+    commit((current) => insertBlankPage(current, id, pageIds[lastSelected]));
+    selectionAnchor.current = id;
+    setSelected(new Set([id]));
+    setNotice('白紙を挿入しました');
+  }
+
+  function removePages(ids: ReadonlySet<string>) {
+    if (disabled || !ids.size) return;
+    commit((current) => current.filter((page) => !ids.has(page.id)));
+    setSelected((previous) => new Set([...previous].filter((id) => !ids.has(id))));
+    setNotice(`${ids.size}ページを削除しました`);
+  }
+
+  function remove(item: DragItem, group = false) {
+    if (disabled) return;
+    const ids = item.kind === 'file'
+      ? new Set(pages.filter((page) => page.kind === 'pdf' && page.fileId === item.id).map((page) => page.id))
+      : group ? selected : new Set([item.id]);
+    removePages(ids);
+    if (item.kind === 'file') setNotice('ファイルを削除しました');
+  }
+
+  function moveGroup(ids: ReadonlySet<string>, target: string, after: boolean) {
+    if (disabled || ids.has(target)) return;
+    commit((current) => movePages(current, ids, target, after));
+    setNotice(`${ids.size}ページを移動しました`);
+  }
+
+  function move(item: DragItem, target: string, group = false) {
     if (disabled || item.id === target) return;
-    commit((current) => item.kind === 'file' ? moveFile(current, item.id, target) : movePage(current, item.id, target));
-    setNotice(item.kind === 'file' ? 'ファイルを移動しました' : 'ページを移動しました');
+    if (item.kind === 'file') {
+      commit((current) => moveFile(current, item.id, target));
+      setNotice('ファイルを移動しました');
+    } else {
+      moveGroup(group ? selected : new Set([item.id]), target, pageIds.indexOf(item.id) < pageIds.indexOf(target));
+    }
   }
 
   function operations(id: string, kind: ItemKind, order: string[]): Operation {
@@ -256,8 +338,9 @@ function App() {
     resetDrag();
     if (!destination) return;
     const item = { id: String(active.id), kind: active.data.current?.kind as ItemKind };
-    if (destination.id === trashId) remove(item);
-    else if (destination.data.current?.kind === item.kind) move(item, String(destination.id));
+    const group = item.kind === 'page' && selected.has(item.id);
+    if (destination.id === trashId) remove(item, group);
+    else if (destination.data.current?.kind === item.kind) move(item, String(destination.id), group);
   }
 
   function mark(id: string, kind: ItemKind, order: string[]) {
@@ -279,8 +362,8 @@ function App() {
   let overlay: ReactNode;
   if (dragItem) {
     overlay = dragItem.kind === 'file'
-      ? <><FileText size={19} />{sources.get(dragItem.id)?.file.name}</>
-      : <><GripVertical size={19} />{pageIds.indexOf(dragItem.id) + 1} ページ目</>;
+      ? <><FileText size={19} /><span>{sources.get(dragItem.id)?.file.name}</span></>
+      : <><GripVertical size={19} /><span>{groupDragging ? `${selected.size}ページ` : `${pageIds.indexOf(dragItem.id) + 1} ページ目`}</span></>;
   }
 
   return (
@@ -303,7 +386,13 @@ function App() {
       }}
       onDrop={handleFileDrop}
       onKeyDown={(event) => {
-        if ((!event.ctrlKey && !event.metaKey) || event.key.toLowerCase() !== 'z' || disabled) return;
+        if (disabled || dragItem) return;
+        if (event.key === 'Delete' && selected.size) {
+          event.preventDefault();
+          removePages(selected);
+          return;
+        }
+        if ((!event.ctrlKey && !event.metaKey) || event.key.toLowerCase() !== 'z') return;
         if (event.shiftKey && history.future.length) {
           event.preventDefault();
           redo();
@@ -337,7 +426,7 @@ function App() {
         </div>
       </header>
 
-      <DndContext sensors={sensors} collisionDetection={collisionDetection}
+      <DndContext sensors={sensors} collisionDetection={(args) => detectCollision(args, selected)}
         onDragStart={({ active }) => setDragItem({ id: String(active.id), kind: active.data.current?.kind as ItemKind })}
         onDragOver={({ over: destination }) => setOver(String(destination?.id ?? ''))}
         onDragEnd={endDrag} onDragCancel={resetDrag}
@@ -368,9 +457,24 @@ function App() {
           </aside>
 
           <main className={`page-panel ${dropping ? 'drop-files' : ''}`}>
-            <div className="panel-title page-panel-title">
-              <Layers3 size={18} /><h2>ページ順</h2><span>{pages.length}ページ</span>
+            <div className="page-heading">
+              <div className="panel-title page-panel-title">
+                <Layers3 size={18} /><h2>ページ順</h2><span>{pages.length}ページ</span>
+              </div>
+              <Button size="sm" icon={<Plus />} onClick={addBlank} disabled={disabled}>白紙を挿入</Button>
             </div>
+            {pages.length > 0 && <div className="page-edit-tools" role="group" aria-label="ページの一括操作">
+              <Button size="sm" onClick={toggleAll} disabled={disabled}>
+                {selected.size === pages.length ? '選択解除' : 'すべて選択'}
+              </Button>
+              <span className="selection-count" aria-live="polite">{selected.size}ページ選択</span>
+              <Button size="sm" icon={<ArrowUp />} aria-label="選択したページを前へ"
+                disabled={disabled || !previousPage} onClick={() => previousPage && moveGroup(selected, previousPage, false)} />
+              <Button size="sm" icon={<ArrowDown />} aria-label="選択したページを後ろへ"
+                disabled={disabled || !nextPage} onClick={() => nextPage && moveGroup(selected, nextPage, true)} />
+              <Button size="sm" icon={<Trash2 />} aria-label="選択したページを削除" destructive
+                disabled={disabled || !selected.size} onClick={() => removePages(selected)} />
+            </div>}
             {errors.length > 0 && <div className="import-errors" role="alert">
               <div><strong>読み込めなかったファイル</strong>
                 <ul>{errors.map((error, index) => <li key={index}>{error}</li>)}</ul></div>
@@ -384,7 +488,10 @@ function App() {
               <SortableContext items={pageIds} strategy={rectSortingStrategy}>
                 <ol className="page-grid">
                   {pages.map((page, index) => <PageCard key={page.id} page={page} position={index + 1}
-                    source={sources.get(page.fileId)!} order={palette.get(page.fileId)!} disabled={disabled}
+                    source={page.kind === 'pdf' ? sources.get(page.fileId) : undefined}
+                    order={page.kind === 'pdf' ? palette.get(page.fileId) : undefined} disabled={disabled}
+                    selected={selected.has(page.id)} groupDragging={groupDragging}
+                    onSelect={(range) => selectPage(page.id, range)}
                     operation={operations(page.id, 'page', pageIds)} mark={mark(page.id, 'page', pageIds)} />)}
                 </ol>
               </SortableContext>
@@ -392,13 +499,8 @@ function App() {
           </main>
         </div>
 
-        <footer className="status-bar">
-          <div className="status-content">
-            <span className="local-status"><ShieldCheck size={16} />端末内で処理</span>
-            <span className="notice" role="status">{notice}</span>
-            <Trash dragging={Boolean(dragItem)} />
-          </div>
-        </footer>
+        <span className="visually-hidden" role="status">{notice}</span>
+        <Trash dragging={Boolean(dragItem)} />
 
         <DragOverlay dropAnimation={null}>
           {overlay && <div className="drag-preview">{overlay}</div>}

@@ -1,17 +1,40 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bookletFaces, fileOrder, fitPage, moveFile, movePage } from '../src/layout.ts';
+import { bookletFaces, fileOrder, fitPage, insertBlankPage, moveFile, movePages } from '../src/layout.ts';
 
 function makePage(fileId, index) {
-  return { id: `${fileId}:${index}`, fileId, index, width: 210, height: 297 };
+  return { id: `${fileId}:${index}`, kind: 'pdf', fileId, index, width: 210, height: 297 };
 }
 
 test('pages move across source files in either direction', () => {
   const a = makePage('A', 0);
   const b = makePage('B', 0);
   const c = makePage('C', 0);
-  assert.deepEqual(movePage([a, b, c], a.id, c.id), [b, c, a]);
-  assert.deepEqual(movePage([a, b, c], c.id, a.id), [c, a, b]);
+  assert.deepEqual(movePages([a, b, c], new Set([a.id]), c.id, true), [b, c, a]);
+  assert.deepEqual(movePages([a, b, c], new Set([c.id]), a.id, false), [c, a, b]);
+});
+
+test('nonconsecutive selected pages move together in document order', () => {
+  const [a, b, c, d, e] = ['A', 'B', 'C', 'D', 'E'].map((fileId) => makePage(fileId, 0));
+  const pages = [a, b, c, d, e];
+  const selected = new Set([d.id, b.id]);
+  assert.deepEqual(movePages(pages, selected, a.id, false), [b, d, a, c, e]);
+  assert.deepEqual(movePages(pages, selected, e.id, true), [a, c, e, b, d]);
+  assert.equal(movePages(pages, selected, b.id, true), pages);
+  assert.equal(movePages(pages, new Set([a.id]), b.id, false), pages);
+});
+
+test('an inserted blank borrows its preceding size and occupies a real booklet position', () => {
+  const a = makePage('A', 0);
+  const b = makePage('B', 0);
+  const solo = insertBlankPage([], 'first');
+  assert.equal(solo[0].width, 210 * 72 / 25.4);
+  const pages = insertBlankPage([a, b], 'blank', a.id);
+  const blank = { kind: 'blank', id: 'blank', width: a.width, height: a.height };
+  assert.deepEqual(pages, [a, blank, b]);
+  assert.deepEqual(fileOrder(pages), ['A', 'B']);
+  assert.deepEqual(bookletFaces(pages, 'left'), [[null, a], [blank, b]]);
+  assert.deepEqual(insertBlankPage([a, b], 'blank'), [a, b, blank]);
 });
 
 test('only the file that moves becomes contiguous', () => {

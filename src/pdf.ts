@@ -1,7 +1,7 @@
 import { AnnotationMode, GlobalWorkerOptions, getDocument, type PDFDocumentProxy } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument, PDFName, degrees, type PDFPage } from 'pdf-lib';
-import { bookletFaces, fitPage, type Binding, type PageRef } from './layout.ts';
+import { bookletFaces, fitPage, type Binding, type PageRef, type PdfPageRef } from './layout.ts';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 const assets = new URL('./pdfjs/', window.location.href).href;
@@ -24,7 +24,7 @@ function openDocument(bytes: ArrayBuffer) {
   });
 }
 
-export async function readSource(file: File): Promise<{ source: Source; pages: PageRef[] }> {
+export async function readSource(file: File): Promise<{ source: Source; pages: PdfPageRef[] }> {
   if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') {
     throw new Error('PDFファイルを選んでください。');
   }
@@ -44,14 +44,14 @@ export async function readSource(file: File): Promise<{ source: Source; pages: P
     }
 
     const id = crypto.randomUUID();
-    const pages: PageRef[] = [];
+    const pages: PdfPageRef[] = [];
     for (let index = 0; index < document.numPages; index += 1) {
       const page = await document.getPage(index + 1);
       const { width, height } = page.getViewport({ scale: 1 });
       if (![width, height].every((size) => Number.isFinite(size) && size > 0)) {
         throw new Error('有効なページ寸法を取得できません。');
       }
-      pages.push({ id: `${id}:${index}`, fileId: id, index, width, height });
+      pages.push({ id: `${id}:${index}`, kind: 'pdf', fileId: id, index, width, height });
     }
     return { source: { id, file, document, dispose: () => task.destroy() }, pages };
   } catch (error) {
@@ -63,7 +63,7 @@ export async function readSource(file: File): Promise<{ source: Source; pages: P
   }
 }
 
-async function printableImage(source: Source, ref: PageRef, scale: number) {
+async function printableImage(source: Source, ref: PdfPageRef, scale: number) {
   const page = await source.document.getPage(ref.index + 1);
   const resolution = Math.min(300 / 72 * scale, 8192 / Math.max(ref.width, ref.height));
   const viewport = page.getViewport({ scale: resolution });
@@ -98,7 +98,7 @@ export async function exportPdf(
   let completed = 0;
 
   async function withPage(
-    ref: PageRef,
+    ref: PdfPageRef,
     use: (source: Source, original: PDFDocument, annotations: boolean) => Promise<void>,
   ) {
     const source = sources.get(ref.fileId)!;
@@ -120,6 +120,11 @@ export async function exportPdf(
 
   if (mode.type === 'normal') {
     for (const ref of pages) {
+      if (ref.kind === 'blank') {
+        destination.addPage([ref.width, ref.height]);
+        progress(++completed);
+        continue;
+      }
       await withPage(ref, async (source, original, annotations) => {
         if (annotations) {
           const image = await destination.embedPng(await printableImage(source, ref, 1));
@@ -139,6 +144,10 @@ export async function exportPdf(
       const sheet = destination.addPage([mode.width * 2, mode.height]);
       for (const [position, ref] of face.entries()) {
         if (!ref) continue;
+        if (ref.kind === 'blank') {
+          progress(++completed);
+          continue;
+        }
         const fit = fitPage(ref, mode.width, mode.height);
         const x = position * mode.width + fit.x;
         await withPage(ref, async (source, original, annotations) => {
@@ -157,7 +166,7 @@ export async function exportPdf(
 }
 
 async function drawVectorPage(
-  destination: PDFDocument, sheet: PDFPage, original: PDFPage, source: Source, ref: PageRef,
+  destination: PDFDocument, sheet: PDFPage, original: PDFPage, source: Source, ref: PdfPageRef,
   x: number, y: number, scale: number,
 ) {
   if (!original.node.Contents()) return; // A blank PDF page may have no content stream.

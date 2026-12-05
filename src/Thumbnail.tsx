@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnnotationMode, type RenderTask } from 'pdfjs-dist';
 import { FileText } from 'lucide-react';
-import type { PageRef } from './layout.ts';
+import type { PdfPageRef } from './layout.ts';
 import type { Source } from './pdf.ts';
 
-export function Thumbnail({ source, page, detail = 260 }: { source: Source; page: PageRef; detail?: number }) {
+export function Thumbnail({ source, page, detail = 260 }: { source: Source; page: PdfPageRef; detail?: number }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [failed, setFailed] = useState(false);
 

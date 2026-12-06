@@ -122,8 +122,9 @@ ol, ul { margin: 0; padding: 0; }
   border-radius: 20px;
 }
 .page-panel-title > span { margin-left: 1px; }
-.page-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 13px; }
+.page-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 13px; }
 .page-heading .panel-title { margin-bottom: 0; }
+.page-heading-actions { display: flex; align-items: center; gap: 5px; margin-left: auto; }
 .page-edit-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-bottom: 12px; }
 .selection-count { color: var(--secondary); font-size: 12px; white-space: nowrap; margin: 0 4px; }
 .file-placeholder, .file-hint { color: var(--muted); font-size: 12px; line-height: 1.65; padding: 3px 6px 0; }
@@ -338,6 +339,39 @@ ol, ul { margin: 0; padding: 0; }
 .proof-labels { display: grid; grid-template-columns: 1fr 1fr; text-align: center; width: var(--proof-width); font-size: 11px; color: var(--secondary); }
 .print-note { display: flex; align-items: flex-start; gap: 8px; color: var(--secondary); font-size: 12px; line-height: 1.55; }
 .print-note svg { flex: 0 0 17px; color: var(--accent); }
+
+.split-dialog { --lg-modal-width: 490px; }
+.split-form { display: grid; justify-items: start; gap: 12px; }
+.split-reverse { display: flex; align-items: center; gap: 7px; color: var(--secondary); font-size: 13px; }
+.split-proof {
+  display: grid;
+  justify-items: center;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--proof);
+}
+.split-preview { position: relative; background: white; box-shadow: 0 3px 10px #37356828; }
+.split-guide { position: absolute; inset: 0; display: grid; pointer-events: none; }
+.split-guide-columns { grid-template-columns: 1fr 1fr; }
+.split-guide-rows { grid-template-rows: 1fr 1fr; }
+.split-guide > div { display: grid; place-items: center; }
+.split-guide-columns > div + div { border-left: 2px dashed #544ac3; }
+.split-guide-rows > div + div { border-top: 2px dashed #544ac3; }
+.split-guide span {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  background: #544ac3;
+  color: white;
+  font: 650 12px/1 "Segoe UI", sans-serif;
+}
+.split-size { text-align: center; color: var(--secondary); font-size: 12px; }
 
 @media (max-width: 900px) {
   .workspace { grid-template-columns: 213px minmax(0, 1fr); gap: 13px; }

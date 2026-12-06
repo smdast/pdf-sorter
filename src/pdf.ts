@@ -1,4 +1,4 @@
-import { AnnotationMode, GlobalWorkerOptions, getDocument, type PDFDocumentProxy } from 'pdfjs-dist';
+import { AnnotationMode, GlobalWorkerOptions, getDocument, type PDFDocumentProxy, type PDFPageProxy } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument, PDFName, degrees, type PDFPage } from 'pdf-lib';
 import { bookletFaces, fitPage, type Binding, type PageRef, type PdfPageRef } from './layout.ts';
@@ -63,13 +63,21 @@ export async function readSource(file: File): Promise<{ source: Source; pages: P
   }
 }
 
+export function preparePageCanvas(page: PDFPageProxy, ref: PdfPageRef, scale: number, canvas: HTMLCanvasElement) {
+  canvas.width = Math.max(1, Math.ceil(ref.width * scale));
+  canvas.height = Math.max(1, Math.ceil(ref.height * scale));
+  return page.getViewport({
+    scale,
+    offsetX: -(ref.region?.x ?? 0) * scale,
+    offsetY: -(ref.region?.y ?? 0) * scale,
+  });
+}
+
 async function printableImage(source: Source, ref: PdfPageRef, scale: number) {
   const page = await source.document.getPage(ref.index + 1);
   const resolution = Math.min(300 / 72 * scale, 8192 / Math.max(ref.width, ref.height));
-  const viewport = page.getViewport({ scale: resolution });
   const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.ceil(viewport.width));
-  canvas.height = Math.max(1, Math.ceil(viewport.height));
+  const viewport = preparePageCanvas(page, ref, resolution, canvas);
   try {
     await page.render({ canvas, viewport, intent: 'print', annotationMode: AnnotationMode.ENABLE }).promise;
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
@@ -133,6 +141,11 @@ export async function exportPdf(
           });
           return;
         }
+        if (ref.region) {
+          const sheet = destination.addPage([ref.width, ref.height]);
+          await drawVectorPage(destination, sheet, original.getPage(ref.index), source, ref, 0, 0, 1);
+          return;
+        }
         const [page] = await destination.copyPages(original, [ref.index]);
         page.node.delete(PDFName.of('Annots'));
         page.node.delete(PDFName.of('AA'));
@@ -171,7 +184,16 @@ async function drawVectorPage(
 ) {
   if (!original.node.Contents()) return; // A blank PDF page may have no content stream.
   const page = await source.document.getPage(ref.index + 1);
-  const [left, bottom, right, top] = page.view;
+  let [left, bottom, right, top] = page.view;
+  if (ref.region) {
+    const viewport = page.getViewport({ scale: 1 });
+    const [x0, y0] = viewport.convertToPdfPoint(ref.region.x, ref.region.y);
+    const [x1, y1] = viewport.convertToPdfPoint(ref.region.x + ref.width, ref.region.y + ref.height);
+    left = Math.min(x0, x1);
+    bottom = Math.min(y0, y1);
+    right = Math.max(x0, x1);
+    top = Math.max(y0, y1);
+  }
   const embedded = await destination.embedPage(original, { left, bottom, right, top });
   const rotation = page.rotate;
   const outputScale = scale * page.userUnit;

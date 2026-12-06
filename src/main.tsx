@@ -10,20 +10,21 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import { Button, Menu, Progress, Toolbar } from 'glisse';
 import {
-  ArrowDown, ArrowUp, Download, Files, FileText, GripVertical, Layers3, Plus,
+  ArrowDown, ArrowUp, Columns2, Download, Files, FileText, GripVertical, Layers3, Plus,
   Redo2, Trash2, Undo2, Upload, X,
 } from 'lucide-react';
-import { fileOrder, insertBlankPage, moveFile, movePages, type PageRef } from './layout.ts';
+import { fileOrder, insertBlankPage, moveFile, movePages, splitPages, type PageRef, type SplitDirection } from './layout.ts';
 import { readSource, type Source } from './pdf.ts';
 import { Thumbnail } from './Thumbnail.tsx';
 import { ExportModal } from './ExportModal.tsx';
+import { SplitModal } from './SplitModal.tsx';
 import { useMarquee } from './useMarquee.ts';
 import './style.css';
 
 type ItemKind = 'file' | 'page';
 type DragItem = { id: string; kind: ItemKind };
 type History = { past: PageRef[][]; current: PageRef[]; future: PageRef[][] };
-type Operation = { previous?: () => void; next?: () => void; remove: () => void };
+type Operation = { previous?: () => void; next?: () => void; split?: () => void; remove: () => void };
 const trashId = 'trash';
 const colorCount = 6;
 
@@ -40,6 +41,7 @@ function Actions({ name, operation }: { name: string; operation: Operation }) {
   return <Menu aria-label={`${name} の操作`} items={[
     { label: '前へ移動', icon: <ArrowUp />, onSelect: operation.previous, disabled: !operation.previous },
     { label: '後ろへ移動', icon: <ArrowDown />, onSelect: operation.next, disabled: !operation.next },
+    ...(operation.split ? [{ label: '2分割', icon: <Columns2 />, onSelect: operation.split }] : []),
     'separator',
     { label: '削除', icon: <Trash2 />, onSelect: operation.remove, destructive: true },
   ]} />;
@@ -93,7 +95,7 @@ function PageCard({ page, position, source, order, operation, disabled, mark, se
         onClick={(event) => {
           if (event.detail > 0) onSelect(event.shiftKey, event.ctrlKey || event.metaKey);
         }}
-        aria-label={`ページを移動 ${position}、${page.kind === 'pdf' && source ? `${source.file.name}の${page.index + 1}ページ` : '白紙'}`}>
+        aria-label={`ページを移動 ${position}、${page.kind === 'pdf' && source ? `${source.file.name}の${page.index + 1}ページ${page.region ? `、${page.region.part}半分` : ''}` : '白紙'}`}>
         <span className="page-paper" style={pageShape}>
           {page.kind === 'pdf' && source ? <Thumbnail source={source} page={page} /> : <span className="blank-paper">白紙</span>}
         </span>
@@ -101,7 +103,7 @@ function PageCard({ page, position, source, order, operation, disabled, mark, se
       <div className="card-meta">
         <span className={`color-dot ${order === undefined ? 'blank-dot' : `hue-${order}`}`} />
         <span className="card-file" title={source?.file.name}>{source?.file.name ?? '白紙'}</span>
-        {page.kind === 'pdf' && <span className="original-page">p. {page.index + 1}</span>}
+        {page.kind === 'pdf' && <span className="original-page">p. {page.index + 1}{page.region && ` ${page.region.part}`}</span>}
       </div>
     </li>
   );
@@ -154,6 +156,7 @@ function App() {
   const [over, setOver] = useState('');
   const [dropping, setDropping] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [splitTargets, setSplitTargets] = useState<PageRef[] | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const selectionAnchor = useRef<string | null>(null);
   const sources = useRef(new Map<string, Source>()).current;
@@ -168,7 +171,7 @@ function App() {
   const pages = history.current;
   const files = fileOrder(pages);
   const pageIds = pages.map((page) => page.id);
-  const disabled = Boolean(importing || exportOpen);
+  const disabled = Boolean(importing || exportOpen || splitTargets);
   const marquee = useMarquee(selected, replaceSelection, disabled || Boolean(dragItem));
   const visibleSelection = marquee.frame?.ids ?? selected;
   const groupDragging = dragItem?.kind === 'page' && selected.size > 1 && selected.has(dragItem.id);
@@ -267,6 +270,24 @@ function App() {
     setNotice('白紙を挿入しました');
   }
 
+  function openSplit(id?: string) {
+    if (disabled || !pages.length) return;
+    const targets = id ? pages.filter((page) => page.id === id)
+      : selected.size ? pages.filter((page) => selected.has(page.id))
+      : pages;
+    if (targets.length) setSplitTargets(targets);
+  }
+
+  function applySplit(direction: SplitDirection, reverse: boolean) {
+    if (!splitTargets) return;
+    const ids = new Set(splitTargets.map((page) => page.id));
+    const split = splitPages(pages, ids, direction, reverse, () => crypto.randomUUID());
+    commit(() => split.pages);
+    replaceSelection(split.created);
+    setSplitTargets(null);
+    setNotice(`${ids.size}ページを${split.created.size}ページに分割しました`);
+  }
+
   function removePages(ids: ReadonlySet<string>) {
     if (disabled || !ids.size) return;
     commit((current) => current.filter((page) => !ids.has(page.id)));
@@ -305,12 +326,13 @@ function App() {
     return {
       previous: index > 0 ? () => move(item, order[index - 1]) : undefined,
       next: index < order.length - 1 ? () => move(item, order[index + 1]) : undefined,
+      split: kind === 'page' ? () => openSplit(id) : undefined,
       remove: () => remove(item),
     };
   }
 
   async function addFiles(incoming: File[]) {
-    if (!incoming.length || importLock.current || exportOpen) return;
+    if (!incoming.length || importLock.current || disabled) return;
     importLock.current = true;
     setErrors([]);
     setNotice('');
@@ -471,7 +493,10 @@ function App() {
               <div className="panel-title page-panel-title">
                 <Layers3 size={18} /><h2>ページ順</h2><span>{pages.length}ページ</span>
               </div>
-              <Button size="sm" icon={<Plus />} onClick={addBlank} disabled={disabled}>白紙を挿入</Button>
+              <div className="page-heading-actions">
+                <Button size="sm" icon={<Columns2 />} onClick={() => openSplit()} disabled={disabled || !pages.length}>2分割</Button>
+                <Button size="sm" icon={<Plus />} onClick={addBlank} disabled={disabled}>白紙を挿入</Button>
+              </div>
             </div>
             {pages.length > 0 && <div className="page-edit-tools" role="group" aria-label="ページの一括操作">
               <Button size="sm" onClick={toggleAll} disabled={disabled}>
@@ -522,6 +547,9 @@ function App() {
 
       {exportOpen && <ExportModal pages={pages} sources={sources} onClose={() => setExportOpen(false)}
         onSaved={(filename) => { setNotice(`${filename} のダウンロードを開始しました`); setExportOpen(false); }} />}
+      {splitTargets && <SplitModal pages={splitTargets}
+        source={splitTargets[0].kind === 'pdf' ? sources.get(splitTargets[0].fileId) : undefined}
+        onClose={() => setSplitTargets(null)} onSplit={applySplit} />}
     </div>
   );
 }

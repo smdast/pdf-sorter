@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AnnotationMode, type RenderTask } from 'pdfjs-dist';
 import { FileText } from 'lucide-react';
 import type { PdfPageRef } from './layout.ts';
-import type { Source } from './pdf.ts';
+import { preparePageCanvas, type Source } from './pdf.ts';
 
 export function Thumbnail({ source, page, detail = 260 }: { source: Source; page: PdfPageRef; detail?: number }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -20,9 +20,7 @@ export function Thumbnail({ source, page, detail = 260 }: { source: Source; page
         const pdfPage = await source.document.getPage(page.index + 1);
         if (disposed) return;
         const scale = detail * Math.min(window.devicePixelRatio, 2) / Math.max(page.width, page.height);
-        const viewport = pdfPage.getViewport({ scale });
-        canvas.width = Math.max(1, Math.ceil(viewport.width));
-        canvas.height = Math.max(1, Math.ceil(viewport.height));
+        const viewport = preparePageCanvas(pdfPage, page, scale, canvas);
         task = pdfPage.render({ canvas, viewport, intent: 'print', annotationMode: AnnotationMode.ENABLE });
         await task.promise;
       } catch {

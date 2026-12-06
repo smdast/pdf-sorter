@@ -1,10 +1,39 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bookletFaces, fileOrder, fitPage, insertBlankPage, moveFile, movePages } from '../src/layout.ts';
+import { bookletFaces, fileOrder, fitPage, insertBlankPage, moveFile, movePages, splitPages } from '../src/layout.ts';
 
 function makePage(fileId, index) {
   return { id: `${fileId}:${index}`, kind: 'pdf', fileId, index, width: 210, height: 297 };
 }
+
+test('long-edge splits keep the other dimension and replace only selected pages in order', () => {
+  const a3 = { ...makePage('A', 0), width: 420, height: 297 };
+  const tall = { ...makePage('A', 1), width: 250, height: 390 };
+  const untouched = makePage('B', 0);
+  let counter = 0;
+  const split = splitPages([a3, untouched, tall], new Set([a3.id, tall.id]), 'auto', false, () => `half-${++counter}`);
+  assert.equal(split.pages[2], untouched);
+  assert.deepEqual([...split.created], ['half-1', 'half-2', 'half-3', 'half-4']);
+  assert.deepEqual(split.pages.filter((page) => page.region).map((page) => [page.width, page.height, page.region]), [
+    [210, 297, { x: 0, y: 0, part: '左' }],
+    [210, 297, { x: 210, y: 0, part: '右' }],
+    [250, 195, { x: 0, y: 0, part: '上' }],
+    [250, 195, { x: 0, y: 195, part: '下' }],
+  ]);
+});
+
+test('a repeated split uses the existing origin and can reverse the output order', () => {
+  const piece = { ...makePage('A', 0), region: { x: 210, y: 30, part: '右' } };
+  const blank = insertBlankPage([], 'blank')[0];
+  let counter = 0;
+  const split = splitPages([piece, blank], new Set([piece.id, blank.id]), 'top-bottom', true, () => `half-${++counter}`);
+  assert.deepEqual(split.pages.slice(0, 2).map((page) => page.region), [
+    { x: 210, y: 178.5, part: '下' }, { x: 210, y: 30, part: '上' },
+  ]);
+  assert.deepEqual(split.pages.slice(2).map((page) => [page.kind, page.width, page.height]), [
+    ['blank', blank.width, blank.height / 2], ['blank', blank.width, blank.height / 2],
+  ]);
+});
 
 test('pages move across source files in either direction', () => {
   const a = makePage('A', 0);

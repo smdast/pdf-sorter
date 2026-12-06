@@ -8,6 +8,7 @@ export interface PdfPageRef extends PageGeometry {
   kind: 'pdf';
   fileId: string;
   index: number;
+  region?: { x: number; y: number; part: '左' | '右' | '上' | '下' };
 }
 
 interface BlankPageRef extends PageGeometry {
@@ -17,6 +18,42 @@ interface BlankPageRef extends PageGeometry {
 export type PageRef = PdfPageRef | BlankPageRef;
 export type Binding = 'left' | 'right';
 export type Face = [PageRef | null, PageRef | null];
+export type SplitDirection = 'auto' | 'left-right' | 'top-bottom';
+
+export function splitsLeftRight(page: PageRef, direction: SplitDirection): boolean {
+  return direction === 'left-right' || (direction === 'auto' && page.width >= page.height);
+}
+
+export function splitPages(
+  pages: PageRef[], ids: ReadonlySet<string>, direction: SplitDirection, reverse: boolean, createId: () => string,
+) {
+  const created = new Set<string>();
+  const next = pages.flatMap((page): PageRef[] => {
+    if (!ids.has(page.id)) return [page];
+    const leftRight = splitsLeftRight(page, direction);
+    const width = leftRight ? page.width / 2 : page.width;
+    const height = leftRight ? page.height : page.height / 2;
+    const labels = leftRight ? ['左', '右'] as const : ['上', '下'] as const;
+    const parts = ([0, 1] as const).map((half): PageRef => {
+      const id = createId();
+      created.add(id);
+      if (page.kind === 'blank') return { ...page, id, width, height };
+      return {
+        ...page,
+        id,
+        width,
+        height,
+        region: {
+          x: (page.region?.x ?? 0) + (leftRight ? half * width : 0),
+          y: (page.region?.y ?? 0) + (leftRight ? 0 : half * height),
+          part: labels[half],
+        },
+      };
+    });
+    return reverse ? parts.reverse() : parts;
+  });
+  return { pages: next, created };
+}
 
 export function fileOrder(pages: readonly PageRef[]): string[] {
   return [...new Set(pages.flatMap((page) => page.kind === 'pdf' ? [page.fileId] : []))];

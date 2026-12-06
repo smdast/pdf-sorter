@@ -17,6 +17,7 @@ import { fileOrder, insertBlankPage, moveFile, movePages, type PageRef } from '.
 import { readSource, type Source } from './pdf.ts';
 import { Thumbnail } from './Thumbnail.tsx';
 import { ExportModal } from './ExportModal.tsx';
+import { useMarquee } from './useMarquee.ts';
 import './style.css';
 
 type ItemKind = 'file' | 'page';
@@ -66,7 +67,8 @@ function FileRow({ source, count, order, operation, disabled, mark }: {
 
 function PageCard({ page, position, source, order, operation, disabled, mark, selected, groupDragging, onSelect }: {
   page: PageRef; position: number; source?: Source; order?: number; operation: Operation;
-  disabled: boolean; mark?: string; selected: boolean; groupDragging: boolean; onSelect: (range: boolean) => void;
+  disabled: boolean; mark?: string; selected: boolean; groupDragging: boolean;
+  onSelect: (range: boolean, toggle?: boolean) => void;
 }) {
   const item = useItem(page.id, 'page', disabled);
   const pageShape: CSSProperties = {
@@ -74,7 +76,7 @@ function PageCard({ page, position, source, order, operation, disabled, mark, se
     width: `min(100%, ${174 * page.width / page.height}px)`,
   };
   return (
-    <li ref={item.setNodeRef} style={groupDragging ? undefined : item.style}
+    <li ref={item.setNodeRef} data-page-id={page.id} style={groupDragging ? undefined : item.style}
       className={`page-card ${selected ? 'page-selected' : ''} ${item.isDragging || (groupDragging && selected) ? 'drag-source' : ''} ${mark ?? ''}`}>
       <div className="card-head">
         <div className="card-selection">
@@ -88,6 +90,9 @@ function PageCard({ page, position, source, order, operation, disabled, mark, se
       </div>
       <button type="button" className="page-grip" ref={item.setActivatorNodeRef}
         {...item.attributes} {...item.listeners} disabled={disabled}
+        onClick={(event) => {
+          if (event.detail > 0) onSelect(event.shiftKey, event.ctrlKey || event.metaKey);
+        }}
         aria-label={`ページを移動 ${position}、${page.kind === 'pdf' && source ? `${source.file.name}の${page.index + 1}ページ` : '白紙'}`}>
         <span className="page-paper" style={pageShape}>
           {page.kind === 'pdf' && source ? <Thumbnail source={source} page={page} /> : <span className="blank-paper">白紙</span>}
@@ -114,7 +119,6 @@ function EmptyState({ add, busy }: { add: () => void; busy: boolean }) {
   return (
     <div className="empty">
       <div className="paper-illustration" aria-hidden="true">
-        <span className="paper-orbit" />
         <span className="paper-back" />
         <span className="paper-mid" />
         <span className="paper-front"><FileText size={39} strokeWidth={1.55} /></span>
@@ -165,6 +169,8 @@ function App() {
   const files = fileOrder(pages);
   const pageIds = pages.map((page) => page.id);
   const disabled = Boolean(importing || exportOpen);
+  const marquee = useMarquee(selected, replaceSelection, disabled || Boolean(dragItem));
+  const visibleSelection = marquee.frame?.ids ?? selected;
   const groupDragging = dragItem?.kind === 'page' && selected.size > 1 && selected.has(dragItem.id);
   const firstSelected = pageIds.findIndex((id) => selected.has(id));
   const lastSelected = pageIds.findLastIndex((id) => selected.has(id));
@@ -217,16 +223,21 @@ function App() {
     setNotice('操作をやり直しました');
   }
 
-  function clearSelection() {
+  function replaceSelection(ids: Set<string>) {
     selectionAnchor.current = null;
-    setSelected(new Set());
+    setSelected(ids);
   }
 
-  function selectPage(id: string, range: boolean) {
+  function clearSelection() {
+    replaceSelection(new Set());
+  }
+
+  function selectPage(id: string, range: boolean, toggle = true) {
     const from = range ? pageIds.indexOf(selectionAnchor.current ?? '') : -1;
     const to = pageIds.indexOf(id);
     if (from === -1) selectionAnchor.current = id;
     setSelected((previous) => {
+      if (!toggle && from === -1) return new Set([id]);
       const next = new Set(previous);
       if (from !== -1) {
         for (const selectedId of pageIds.slice(Math.min(from, to), Math.max(from, to) + 1)) next.add(selectedId);
@@ -386,7 +397,7 @@ function App() {
       }}
       onDrop={handleFileDrop}
       onKeyDown={(event) => {
-        if (disabled || dragItem) return;
+        if (disabled || dragItem || marquee.frame) return;
         if (event.key === 'Delete' && selected.size) {
           event.preventDefault();
           removePages(selected);
@@ -401,7 +412,6 @@ function App() {
           undo();
         }
       }}>
-      <div data-glisse-backdrop className="ambient" aria-hidden="true" />
       <input ref={input} data-testid="file-input" className="visually-hidden" type="file" accept=".pdf,application/pdf" multiple
         tabIndex={-1} aria-label="PDFファイルを選択"
         onChange={(event) => {
@@ -410,7 +420,7 @@ function App() {
           void addFiles(selected);
         }} />
 
-      <header className="app-header">
+      <header className="app-header" data-glisse-backdrop>
         <div className="header-content">
           <div className="identity"><span className="brand-mark"><Layers3 size={22} strokeWidth={1.9} /></span>
             <h1>PDF並べ替え</h1>
@@ -467,7 +477,7 @@ function App() {
               <Button size="sm" onClick={toggleAll} disabled={disabled}>
                 {selected.size === pages.length ? '選択解除' : 'すべて選択'}
               </Button>
-              <span className="selection-count" aria-live="polite">{selected.size}ページ選択</span>
+              <span className="selection-count" aria-live="polite">{visibleSelection.size}ページ選択</span>
               <Button size="sm" icon={<ArrowUp />} aria-label="選択したページを前へ"
                 disabled={disabled || !previousPage} onClick={() => previousPage && moveGroup(selected, previousPage, false)} />
               <Button size="sm" icon={<ArrowDown />} aria-label="選択したページを後ろへ"
@@ -485,16 +495,19 @@ function App() {
               <span>PDFを読み込み中… {importing.completed} / {importing.total}</span>
             </div>}
             {pages.length ? (
-              <SortableContext items={pageIds} strategy={rectSortingStrategy}>
-                <ol className="page-grid">
-                  {pages.map((page, index) => <PageCard key={page.id} page={page} position={index + 1}
-                    source={page.kind === 'pdf' ? sources.get(page.fileId) : undefined}
-                    order={page.kind === 'pdf' ? palette.get(page.fileId) : undefined} disabled={disabled}
-                    selected={selected.has(page.id)} groupDragging={groupDragging}
-                    onSelect={(range) => selectPage(page.id, range)}
-                    operation={operations(page.id, 'page', pageIds)} mark={mark(page.id, 'page', pageIds)} />)}
-                </ol>
-              </SortableContext>
+              <div className="page-selection-area" {...marquee.handlers}>
+                <SortableContext items={pageIds} strategy={rectSortingStrategy}>
+                  <ol className="page-grid">
+                    {pages.map((page, index) => <PageCard key={page.id} page={page} position={index + 1}
+                      source={page.kind === 'pdf' ? sources.get(page.fileId) : undefined}
+                      order={page.kind === 'pdf' ? palette.get(page.fileId) : undefined} disabled={disabled}
+                      selected={visibleSelection.has(page.id)} groupDragging={groupDragging}
+                      onSelect={(range, toggle) => selectPage(page.id, range, toggle)}
+                      operation={operations(page.id, 'page', pageIds)} mark={mark(page.id, 'page', pageIds)} />)}
+                  </ol>
+                </SortableContext>
+                {marquee.frame && <div className="page-marquee" style={marquee.frame.box} aria-hidden="true" />}
+              </div>
             ) : <EmptyState add={chooseFiles} busy={Boolean(importing)} />}
           </main>
         </div>

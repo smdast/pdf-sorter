@@ -4,7 +4,7 @@
   color: var(--ink);
   background: var(--base);
   font-synthesis: none;
-  scroll-padding-top: 84px;
+  scroll-padding-top: calc(var(--editor-top-height, 122px) + 8px);
   --ink: #222542;
   --secondary: #555b75;
   --muted: #636983;
@@ -49,22 +49,22 @@ ol, ul { margin: 0; padding: 0; }
 }
 
 .app { min-height: 100dvh; }
-.app-header {
+.editor-top {
   position: sticky;
   top: 0;
   z-index: 8;
-  border-bottom: 1px solid var(--line);
   background: var(--bar-bg);
 }
-.header-content {
+.app-header, .tool-strip { border-bottom: 1px solid var(--line); }
+.header-content, .editing-toolbar {
   max-width: 1500px;
-  min-height: 72px;
   margin: 0 auto;
-  padding: 10px clamp(16px, 4vw, 60px);
+  padding-inline: clamp(16px, 4vw, 60px);
+}
+.header-content {
+  min-height: 57px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 14px;
 }
 .identity { display: flex; align-items: center; gap: 11px; }
 .brand-mark {
@@ -78,7 +78,8 @@ ol, ul { margin: 0; padding: 0; }
   box-shadow: 0 5px 12px #4b43b62e, inset 0 1px 1px #ffffff52;
 }
 .identity h1 { font-size: 18px; font-weight: 720; letter-spacing: .01em; white-space: nowrap; }
-.header-actions { flex: 0 0 auto; }
+.editing-toolbar { flex-wrap: wrap; padding-block: 8px; }
+.toolbar-selection, .toolbar-page-actions { display: flex; align-items: center; gap: 4px; }
 
 .workspace {
   display: grid;
@@ -122,10 +123,6 @@ ol, ul { margin: 0; padding: 0; }
   border-radius: 20px;
 }
 .page-panel-title > span { margin-left: 1px; }
-.page-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 13px; }
-.page-heading .panel-title { margin-bottom: 0; }
-.page-heading-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 5px; margin-left: auto; }
-.page-edit-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-bottom: 12px; }
 .selection-count { color: var(--secondary); font-size: 12px; white-space: nowrap; margin: 0 4px; }
 .file-placeholder, .file-hint { color: var(--muted); font-size: 12px; line-height: 1.65; padding: 3px 6px 0; }
 .file-hint { margin-top: 9px; }
@@ -191,7 +188,6 @@ ol, ul { margin: 0; padding: 0; }
 .paper-front { background: #f7f6ff; left: 48px; top: 17px; color: #4e45bd; transform: rotate(-3deg); }
 .paper-upload { width: 35px; height: 35px; border-radius: 12px; color: white; background: #544ac3; border: 1px solid #8279dd; right: 27px; bottom: 13px; box-shadow: 0 6px 14px #4f46ae3a; }
 .empty h2 { font-size: clamp(21px, 3vw, 29px); font-weight: 750; letter-spacing: -.015em; }
-.empty p { color: var(--secondary); font-size: 13px; line-height: 1.7; margin: 9px 0 22px; }
 .drop-files .empty, .page-panel.drop-files { outline: 2px dashed var(--accent); outline-offset: -3px; background: #edecff; }
 
 .page-selection-area { flex: 1; min-width: 0; padding: 8px; cursor: crosshair; user-select: none; }
@@ -320,6 +316,14 @@ ol, ul { margin: 0; padding: 0; }
 .import-errors ul { margin: 5px 0 0 18px; }
 
 .export-dialog { --lg-modal-width: 600px; }
+.pdf-preview-dialog { --lg-modal-width: 830px; }
+.output-preview { display: grid; gap: 12px; }
+.output-preview-paper {
+  position: relative;
+  justify-self: center;
+  background: white;
+  box-shadow: 0 3px 14px #0002;
+}
 .export-form, .export-fieldset { display: grid; gap: 14px; min-width: 0; }
 .export-fieldset { border: 0; padding: 0; margin: 0; }
 .export-fieldset > :first-child { justify-self: start; }
@@ -402,9 +406,8 @@ ol, ul { margin: 0; padding: 0; }
   .page-grid { gap: 11px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 140px), 1fr)); }
 }
 @media (max-width: 640px) {
-  :root { scroll-padding-top: 122px; }
-  .header-content { min-height: unset; padding-top: 13px; padding-bottom: 9px; flex-wrap: wrap; }
-  .header-actions { margin-left: auto; }
+  .header-content { min-height: 52px; }
+  .editing-toolbar { gap: 5px 6px; }
   .workspace { grid-template-columns: minmax(0, 1fr); padding-top: 15px; }
   .file-panel { padding: 11px 12px; }
   .file-grip { align-self: center; }

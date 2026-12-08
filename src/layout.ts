@@ -116,6 +116,14 @@ export function bookletFaces(pages: readonly PageRef[], binding: Binding): Face[
   return bookletSlots(paddedCount, binding).map(([left, right]) => [pages[left] ?? null, pages[right] ?? null]);
 }
 
+export function twoUpFaces(pages: readonly PageRef[]): Face[] {
+  const faces: Face[] = [];
+  for (let index = 0; index < pages.length; index += 2) {
+    faces.push([pages[index], pages[index + 1] ?? null]);
+  }
+  return faces;
+}
+
 export function restoreBooklet(
   pages: readonly PageRef[], format: BookletFormat, binding: Binding, padding: number, createId: () => string,
 ): PageRef[] {

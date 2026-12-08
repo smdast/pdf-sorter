@@ -1,7 +1,7 @@
 import { AnnotationMode, GlobalWorkerOptions, getDocument, type PDFDocumentProxy, type PDFPageProxy } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument, PDFName, degrees, type PDFPage } from 'pdf-lib';
-import { bookletFaces, fitPage, type Binding, type PageRef, type PdfPageRef } from './layout.ts';
+import { bookletFaces, fitPage, twoUpFaces, type Binding, type PageRef, type PdfPageRef } from './layout.ts';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 const assets = new URL('./pdfjs/', window.location.href).href;
@@ -32,7 +32,7 @@ function readBookletInfo(document: PDFDocument): BookletInfo | undefined {
   }
 }
 
-function openDocument(bytes: ArrayBuffer) {
+export function openPdfDocument(bytes: ArrayBuffer) {
   return getDocument({
     data: new Uint8Array(bytes),
     cMapUrl: assets + 'cmaps/',
@@ -55,7 +55,7 @@ export async function readSource(file: File): Promise<{ source: Source; pages: P
     throw new Error('保護されたPDFです。保護を解除したファイルを選んでください。');
   }
 
-  const task = openDocument(bytes);
+  const task = openPdfDocument(bytes);
   try {
     const document = await task.promise;
     if (document.numPages !== original.getPageCount() || document.numPages === 0) {
@@ -107,12 +107,9 @@ async function printableImage(source: Source, ref: PdfPageRef, scale: number) {
   }
 }
 
-export type ExportMode = { type: 'normal' } | {
-  type: 'booklet';
-  binding: Binding;
-  width: number;
-  height: number;
-};
+export type ExportMode = { type: 'normal' }
+  | { type: 'booklet'; binding: Binding; width: number; height: number }
+  | { type: 'two-up'; width: number; height: number };
 
 export async function exportPdf(
   pages: PageRef[],
@@ -172,17 +169,19 @@ export async function exportPdf(
       });
     }
   } else {
-    destination.setSubject(`PDF Sorter booklet v1: ${mode.binding}, ${pages.length}`);
-    for (const face of bookletFaces(pages, mode.binding)) {
-      const sheet = destination.addPage([mode.width * 2, mode.height]);
+    const faces = mode.type === 'booklet' ? bookletFaces(pages, mode.binding) : twoUpFaces(pages);
+    if (mode.type === 'booklet') destination.setSubject(`PDF Sorter booklet v1: ${mode.binding}, ${pages.length}`);
+    const slotWidth = mode.width / 2;
+    for (const face of faces) {
+      const sheet = destination.addPage([mode.width, mode.height]);
       for (const [position, ref] of face.entries()) {
         if (!ref) continue;
         if (ref.kind === 'blank') {
           progress(++completed);
           continue;
         }
-        const fit = fitPage(ref, mode.width, mode.height);
-        const x = position * mode.width + fit.x;
+        const fit = fitPage(ref, slotWidth, mode.height);
+        const x = position * slotWidth + fit.x;
         await withPage(ref, async (source, original, annotations) => {
           if (annotations) {
             const image = await destination.embedPng(await printableImage(source, ref, fit.scale));

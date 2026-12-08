@@ -1,9 +1,10 @@
 import { useMemo, useState, type CSSProperties } from 'react';
 import { Button, Modal, Progress, SegmentedControl, Select } from 'glisse';
-import { ChevronLeft, ChevronRight, Download, Printer } from 'lucide-react';
-import { bookletFaces, fitPage, sizeKey, sizeLabel, type Binding, type PageRef } from './layout.ts';
+import { ChevronLeft, ChevronRight, Download, Eye, Printer } from 'lucide-react';
+import { bookletFaces, fitPage, sizeKey, sizeLabel, twoUpFaces, type Binding, type PageRef } from './layout.ts';
 import { exportPdf, type ExportMode, type Source } from './pdf.ts';
 import { Thumbnail } from './Thumbnail.tsx';
+import { PdfPreview } from './PdfPreview.tsx';
 
 interface Props {
   pages: PageRef[];
@@ -11,6 +12,13 @@ interface Props {
   onClose: () => void;
   onSaved: (filename: string) => void;
 }
+
+const paperSizes = [
+  { value: 'a4', label: 'A4横（297 × 210 mm）', width: 297, height: 210 },
+  { value: 'a3', label: 'A3横（420 × 297 mm）', width: 420, height: 297 },
+  { value: 'a5', label: 'A5横（210 × 148 mm）', width: 210, height: 148 },
+];
+const pointsPerMillimeter = 72 / 25.4;
 
 function download(bytes: Uint8Array<ArrayBuffer>, filename: string) {
   const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
@@ -24,11 +32,14 @@ function download(bytes: Uint8Array<ArrayBuffer>, filename: string) {
 }
 
 export function ExportModal({ pages, sources, onClose, onSaved }: Props) {
-  const [mode, setMode] = useState('normal');
+  const [mode, setMode] = useState<ExportMode['type']>('normal');
   const [binding, setBinding] = useState<Binding>('left');
   const [baseKey, setBaseKey] = useState(sizeKey(pages[0]));
   const [faceIndex, setFaceIndex] = useState(0);
-  const [completed, setCompleted] = useState<number | null>(null);
+  const [paperKey, setPaperKey] = useState('a4');
+  const [completed, setCompleted] = useState(0);
+  const [action, setAction] = useState<'save' | 'open' | null>(null);
+  const [preview, setPreview] = useState<{ bytes: Uint8Array<ArrayBuffer>; filename: string } | null>(null);
   const [error, setError] = useState('');
   const sizes = useMemo(() => {
     const unique = new Map<string, PageRef>();
@@ -39,27 +50,36 @@ export function ExportModal({ pages, sources, onClose, onSaved }: Props) {
     return unique;
   }, [pages]);
   const base = sizes.get(baseKey) ?? pages[0];
-  const faces = useMemo(() => bookletFaces(pages, binding), [pages, binding]);
+  const faces = useMemo(() => mode === 'two-up' ? twoUpFaces(pages) : bookletFaces(pages, binding), [pages, mode, binding]);
   const face = faces[faceIndex];
-  const landscape = 2 * base.width >= base.height;
+  const paper = paperSizes.find((size) => size.value === paperKey) ?? paperSizes[0];
+  const sheetWidth = mode === 'two-up' ? paper.width * pointsPerMillimeter : 2 * base.width;
+  const sheetHeight = mode === 'two-up' ? paper.height * pointsPerMillimeter : base.height;
+  const slotWidth = sheetWidth / 2;
+  const landscape = sheetWidth >= sheetHeight;
   const isBooklet = mode === 'booklet';
-  const busy = completed !== null;
+  const busy = action !== null;
 
-  async function save() {
+  async function generate(target: 'save' | 'open') {
     setCompleted(0);
+    setAction(target);
     setError('');
-    const settings: ExportMode = isBooklet
-      ? { type: 'booklet', binding, width: base.width, height: base.height }
-      : { type: 'normal' };
-    const filename = isBooklet ? '冊子印刷用.pdf' : '並べ替え済み.pdf';
+    const settings: ExportMode = mode === 'normal' ? { type: 'normal' } : mode === 'booklet'
+      ? { type: 'booklet', binding, width: sheetWidth, height: sheetHeight }
+      : { type: 'two-up', width: sheetWidth, height: sheetHeight };
+    const filename = isBooklet ? '冊子印刷用.pdf' : mode === 'two-up' ? '2ページ配置.pdf' : '並べ替え済み.pdf';
 
     try {
       const bytes = await exportPdf(pages, sources, settings, setCompleted);
-      download(bytes, filename);
-      onSaved(filename);
+      if (target === 'open') setPreview({ bytes, filename });
+      else {
+        download(bytes, filename);
+        onSaved(filename);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'PDFを書き出せませんでした。');
-      setCompleted(null);
+    } finally {
+      setAction(null);
     }
   }
 
@@ -69,26 +89,41 @@ export function ExportModal({ pages, sources, onClose, onSaved }: Props) {
       onOpenChange={(open) => { if (!open && !busy) onClose(); }}
       dismissible={!busy}
       closeButton={!busy}
-      title="PDFを書き出す"
-      className="export-dialog"
-      footer={(
+      title={preview ? preview.filename : 'PDFを書き出す'}
+      className={preview ? 'pdf-preview-dialog' : 'export-dialog'}
+      footer={preview ? (
+        <>
+          <Button onClick={() => setPreview(null)}>書き出し設定に戻る</Button>
+          <Button variant="filled" icon={<Download />} onClick={() => {
+            download(preview.bytes, preview.filename);
+            onSaved(preview.filename);
+          }}>PDFを保存</Button>
+        </>
+      ) : (
         <>
           <Button onClick={onClose} disabled={busy}>閉じる</Button>
-          <Button variant="filled" icon={<Download />} loading={busy} onClick={save}>PDFを保存</Button>
+          <Button icon={<Eye />} disabled={busy} loading={action === 'open'}
+            onClick={() => void generate('open')}>ブラウザーで開く</Button>
+          <Button variant="filled" icon={<Download />} disabled={busy} loading={action === 'save'}
+            onClick={() => void generate('save')}>PDFを保存</Button>
         </>
       )}
     >
-      <div className="export-form">
+      {preview ? <PdfPreview bytes={preview.bytes} /> : <div className="export-form">
         <fieldset disabled={busy} className="export-fieldset">
         <SegmentedControl
           aria-label="出力形式"
           value={mode}
-          onValueChange={(value) => { setMode(value); setError(''); }}
-          items={[{ value: 'normal', label: '通常PDF' }, { value: 'booklet', label: '冊子印刷用' }]}
+          onValueChange={(value) => { setMode(value as ExportMode['type']); setFaceIndex(0); setError(''); }}
+          items={[
+            { value: 'normal', label: '通常PDF' },
+            { value: 'two-up', label: '2ページ配置' },
+            { value: 'booklet', label: '冊子印刷用' },
+          ]}
         />
-        {isBooklet ? (
+        {mode !== 'normal' ? (
           <>
-            <div className="export-options">
+            {isBooklet ? <div className="export-options">
               <div className="option">
                 <span id="binding-label">とじ方向</span>
                 <SegmentedControl aria-labelledby="binding-label" value={binding}
@@ -102,10 +137,15 @@ export function ExportModal({ pages, sources, onClose, onSaved }: Props) {
                   items={[...sizes].map(([value, page]) => ({ value, label: sizeLabel(page.width, page.height) }))}
                 />
               </div>
-            </div>
+            </div> : <div className="option">
+              <label htmlFor="two-up-paper">用紙サイズ</label>
+              <Select id="two-up-paper" value={paperKey} disabled={busy} onValueChange={setPaperKey} items={paperSizes} />
+            </div>}
             <div className="proof" aria-label="面付けプレビュー">
               <div className="proof-toolbar">
-                <span><strong>{Math.floor(faceIndex / 2) + 1}枚目</strong> / {faces.length / 2}枚 · {faceIndex % 2 ? '裏' : '表'}</span>
+                {isBooklet
+                  ? <span><strong>{Math.floor(faceIndex / 2) + 1}枚目</strong> / {faces.length / 2}枚 · {faceIndex % 2 ? '裏' : '表'}</span>
+                  : <span><strong>{faceIndex + 1}枚目</strong> / {faces.length}枚</span>}
                 <div className="proof-navigation">
                   <Button icon={<ChevronLeft />} size="sm" aria-label="前の面"
                     onClick={() => setFaceIndex(faceIndex - 1)} disabled={faceIndex === 0} />
@@ -114,19 +154,19 @@ export function ExportModal({ pages, sources, onClose, onSaved }: Props) {
                 </div>
               </div>
               <div className="sheet-container" style={{
-                '--proof-width': `min(100%, ${250 * base.width * 2 / base.height}px)`,
+                '--proof-width': `min(100%, ${250 * sheetWidth / sheetHeight}px)`,
               } as CSSProperties}>
                 <div className="sheet" style={{
-                  aspectRatio: `${base.width * 2} / ${base.height}`,
+                  aspectRatio: `${sheetWidth} / ${sheetHeight}`,
                 }}>
                   {face.map((page, index) => {
-                    const fit = page?.kind === 'pdf' && fitPage(page, base.width, base.height);
+                    const fit = page?.kind === 'pdf' && fitPage(page, slotWidth, sheetHeight);
                     return (
                       <div className="sheet-slot" key={index}>
                         {page?.kind === 'pdf' && fit ? (
                           <div className="sheet-page" style={{
-                            width: `${100 * fit.width / base.width}%`,
-                            height: `${100 * fit.height / base.height}%`,
+                            width: `${100 * fit.width / slotWidth}%`,
+                            height: `${100 * fit.height / sheetHeight}%`,
                           }}><Thumbnail key={page.id} source={sources.get(page.fileId)!} page={page} detail={460} /></div>
                         ) : <span className="blank-slot">白紙</span>}
                       </div>
@@ -142,18 +182,18 @@ export function ExportModal({ pages, sources, onClose, onSaved }: Props) {
                 </div>
               </div>
             </div>
-            <p className="print-note"><Printer size={17} />
-              <span>用紙 {sizeLabel(base.width * 2, base.height)}。印刷設定で両面・{landscape ? '短辺' : '長辺'}とじを選び、1面ずつ印刷して中央で折ります。</span>
-            </p>
+            {isBooklet && <p className="print-note"><Printer size={17} />
+              <span>用紙 {sizeLabel(sheetWidth, sheetHeight)}。印刷設定で両面・{landscape ? '短辺' : '長辺'}とじを選び、1面ずつ印刷して中央で折ります。</span>
+            </p>}
           </>
         ) : <p className="export-explanatory">{pages.length}ページを、画面に並んでいる順番で1つのPDFにまとめます。</p>}
         </fieldset>
         {busy && <div className="export-progress">
           <Progress value={completed} max={pages.length} aria-label="PDFの書き出し進捗" />
-          <span>{completed === pages.length ? 'PDFを保存しています…' : `${completed} / ${pages.length} ページ`}</span>
+          <span>{completed === pages.length ? 'PDFを準備しています…' : `${completed} / ${pages.length} ページ`}</span>
         </div>}
         {error && <p className="export-error" role="alert">{error}</p>}
-      </div>
+      </div>}
     </Modal>
   );
 }

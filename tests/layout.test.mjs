@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bookletFaces, fileOrder, fitPage, insertBlankPage, moveFile, movePages, restoreBooklet, splitPages } from '../src/layout.ts';
+import { bookletFaces, fileOrder, fitPage, insertBlankPage, moveFile, movePages, restoreBooklet, splitPages, twoUpFaces } from '../src/layout.ts';
 
 function makePage(fileId, index) {
   return { id: `${fileId}:${index}`, kind: 'pdf', fileId, index, width: 210, height: 297 };
@@ -116,6 +116,14 @@ test('keeps authored blanks and rejects incomplete input or invalid padding', ()
   assert.deepEqual(restoreBooklet(printOrder.slice(0, 1), 'spreads', 'left', 0, () => 'unused'), []);
   assert.deepEqual(restoreBooklet(printOrder.slice(0, 3), 'single', 'left', 0, () => 'unused'), []);
   assert.deepEqual(restoreBooklet(printOrder, 'single', 'left', 4, () => 'unused'), []);
+});
+
+test('two-up export follows the edited order and leaves only the final unused slot blank', () => {
+  const [a, b, c] = [0, 1, 2].map((index) => makePage('A', index));
+  const authoredBlank = insertBlankPage([], 'blank')[0];
+  assert.deepEqual(twoUpFaces([c, authoredBlank, a, b]), [[c, authoredBlank], [a, b]]);
+  assert.deepEqual(twoUpFaces([c, a, b]), [[c, a], [b, null]]);
+  assert.deepEqual(twoUpFaces([]), []);
 });
 
 test('mixed page sizes shrink proportionally and center, with no enlargement', () => {

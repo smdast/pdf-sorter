@@ -121,7 +121,7 @@ function Trash({ dragging }: { dragging: boolean }) {
   </div>;
 }
 
-function EmptyState({ add, busy }: { add: () => void; busy: boolean }) {
+function EmptyState() {
   return (
     <div className="empty">
       <div className="paper-illustration" aria-hidden="true">
@@ -131,8 +131,6 @@ function EmptyState({ add, busy }: { add: () => void; busy: boolean }) {
         <span className="paper-upload"><Upload size={19} strokeWidth={2.2} /></span>
       </div>
       <h2>PDFをここにドロップ</h2>
-      <p>複数のPDFを選んで、ページを並べ替えられます。</p>
-      <Button variant="filled" size="lg" icon={<Plus />} onClick={add} loading={busy}>PDFを選ぶ</Button>
     </div>
   );
 }
@@ -167,6 +165,7 @@ function App() {
   const sources = useRef(new Map<string, Source>()).current;
   const palette = useRef(new Map<string, number>()).current;
   const input = useRef<HTMLInputElement>(null);
+  const editorTop = useRef<HTMLDivElement>(null);
   const dragDepth = useRef(0);
   const importLock = useRef(false);
   const sensors = useSensors(
@@ -200,6 +199,17 @@ function App() {
       }
     }
   }, [history, importing, exportOpen, sources, palette]);
+
+  useEffect(() => {
+    const header = editorTop.current!;
+    const root = document.documentElement;
+    const observer = new ResizeObserver(() => root.style.setProperty('--editor-top-height', `${header.offsetHeight}px`));
+    observer.observe(header);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty('--editor-top-height');
+    };
+  }, []);
 
   function commit(edit: (previous: PageRef[]) => PageRef[]) {
     setHistory((previous) => {
@@ -472,21 +482,42 @@ function App() {
           void addFiles(selected);
         }} />
 
-      <header className="app-header" data-glisse-backdrop>
-        <div className="header-content">
-          <div className="identity"><span className="brand-mark"><Layers3 size={22} strokeWidth={1.9} /></span>
-            <h1>PDF並べ替え</h1>
+      <div className="editor-top" ref={editorTop}>
+        <header className="app-header">
+          <div className="header-content">
+            <div className="identity"><span className="brand-mark"><Layers3 size={22} strokeWidth={1.9} /></span>
+              <h1>PDF並べ替え</h1>
+            </div>
           </div>
-          <Toolbar className="header-actions" aria-label="編集ツール" items={[
+        </header>
+        <div className="tool-strip" data-glisse-backdrop>
+          <Toolbar className="editing-toolbar" aria-label="編集ツール" items={[
             [
               { label: '元に戻す', icon: <Undo2 />, onSelect: undo, disabled: disabled || !history.past.length },
               { label: 'やり直す', icon: <Redo2 />, onSelect: redo, disabled: disabled || !history.future.length },
             ],
-            <Button key="add" icon={<Plus />} onClick={chooseFiles} disabled={disabled}>PDFを追加</Button>,
-            <Button key="export" variant="filled" icon={<Download />} onClick={openExport} disabled={disabled || !pages.length}>書き出し</Button>,
+            <Button key="add" size="sm" icon={<Plus />} onClick={chooseFiles} disabled={disabled}>PDFを追加</Button>,
+            <Button key="export" size="sm" variant="filled" icon={<Download />} onClick={openExport} disabled={disabled || !pages.length}>書き出し</Button>,
+            <div className="toolbar-selection" role="group" aria-label="ページの一括操作" key="selection">
+              <Button size="sm" onClick={toggleAll} disabled={disabled || !pages.length}>
+                {pages.length > 0 && selected.size === pages.length ? '選択解除' : 'すべて選択'}
+              </Button>
+              <span className="selection-count" aria-live="polite">{visibleSelection.size}ページ選択</span>
+              <Button size="sm" icon={<ArrowUp />} aria-label="選択したページを前へ" title="選択したページを前へ"
+                disabled={disabled || !previousPage} onClick={() => previousPage && moveGroup(selected, previousPage, false)} />
+              <Button size="sm" icon={<ArrowDown />} aria-label="選択したページを後ろへ" title="選択したページを後ろへ"
+                disabled={disabled || !nextPage} onClick={() => nextPage && moveGroup(selected, nextPage, true)} />
+              <Button size="sm" icon={<Trash2 />} aria-label="選択したページを削除" title="選択したページを削除" destructive
+                disabled={disabled || !selected.size} onClick={() => removePages(selected)} />
+            </div>,
+            <div className="toolbar-page-actions" role="group" aria-label="ページ編集" key="pages">
+              <Button size="sm" icon={<Plus />} onClick={addBlank} disabled={disabled}>白紙を挿入</Button>
+              <Button size="sm" icon={<Columns2 />} onClick={() => openSplit()} disabled={disabled || !pages.length}>2分割</Button>
+              <Button size="sm" icon={<BookOpen />} onClick={openRestore} disabled={disabled || !pages.length}>冊子順を戻す</Button>
+            </div>,
           ]} />
         </div>
-      </header>
+      </div>
 
       <DndContext sensors={sensors} collisionDetection={(args) => detectCollision(args, selected)}
         onDragStart={({ active }) => setDragItem({ id: String(active.id), kind: active.data.current?.kind as ItemKind })}
@@ -519,28 +550,9 @@ function App() {
           </aside>
 
           <main className={`page-panel ${dropping ? 'drop-files' : ''}`}>
-            <div className="page-heading">
-              <div className="panel-title page-panel-title">
-                <Layers3 size={18} /><h2>ページ順</h2><span>{pages.length}ページ</span>
-              </div>
-              <div className="page-heading-actions">
-                <Button size="sm" icon={<BookOpen />} onClick={openRestore} disabled={disabled || !pages.length}>冊子順を戻す</Button>
-                <Button size="sm" icon={<Columns2 />} onClick={() => openSplit()} disabled={disabled || !pages.length}>2分割</Button>
-                <Button size="sm" icon={<Plus />} onClick={addBlank} disabled={disabled}>白紙を挿入</Button>
-              </div>
+            <div className="panel-title page-panel-title">
+              <Layers3 size={18} /><h2>ページ順</h2><span>{pages.length}ページ</span>
             </div>
-            {pages.length > 0 && <div className="page-edit-tools" role="group" aria-label="ページの一括操作">
-              <Button size="sm" onClick={toggleAll} disabled={disabled}>
-                {selected.size === pages.length ? '選択解除' : 'すべて選択'}
-              </Button>
-              <span className="selection-count" aria-live="polite">{visibleSelection.size}ページ選択</span>
-              <Button size="sm" icon={<ArrowUp />} aria-label="選択したページを前へ"
-                disabled={disabled || !previousPage} onClick={() => previousPage && moveGroup(selected, previousPage, false)} />
-              <Button size="sm" icon={<ArrowDown />} aria-label="選択したページを後ろへ"
-                disabled={disabled || !nextPage} onClick={() => nextPage && moveGroup(selected, nextPage, true)} />
-              <Button size="sm" icon={<Trash2 />} aria-label="選択したページを削除" destructive
-                disabled={disabled || !selected.size} onClick={() => removePages(selected)} />
-            </div>}
             {errors.length > 0 && <div className="import-errors" role="alert">
               <div><strong>読み込めなかったファイル</strong>
                 <ul>{errors.map((error, index) => <li key={index}>{error}</li>)}</ul></div>
@@ -564,7 +576,7 @@ function App() {
                 </SortableContext>
                 {marquee.frame && <div className="page-marquee" style={marquee.frame.box} aria-hidden="true" />}
               </div>
-            ) : <EmptyState add={chooseFiles} busy={Boolean(importing)} />}
+            ) : <EmptyState />}
           </main>
         </div>
 

@@ -4,7 +4,8 @@ import { FileText } from 'lucide-react';
 import type { PdfPageRef } from './layout.ts';
 import { preparePageCanvas, type Source } from './pdf.ts';
 
-export function Thumbnail({ source, page, detail = 260 }: { source: Source; page: PdfPageRef; detail?: number }) {
+export function Thumbnail({ source, page, detail = 260 }: { source: Pick<Source, 'document'>; page: PdfPageRef; detail?: number }) {
+  const { document } = source;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [failed, setFailed] = useState(false);
 
@@ -17,7 +18,7 @@ export function Thumbnail({ source, page, detail = 260 }: { source: Source; page
       if (!entry.isIntersecting) return;
       observer.disconnect();
       try {
-        const pdfPage = await source.document.getPage(page.index + 1);
+        const pdfPage = await document.getPage(page.index + 1);
         if (disposed) return;
         const scale = detail * Math.min(window.devicePixelRatio, 2) / Math.max(page.width, page.height);
         const viewport = preparePageCanvas(pdfPage, page, scale, canvas);
@@ -34,7 +35,7 @@ export function Thumbnail({ source, page, detail = 260 }: { source: Source; page
       observer.disconnect();
       task?.cancel();
     };
-  }, [source, page, detail]);
+  }, [document, page, detail]);
 
   return (
     <>

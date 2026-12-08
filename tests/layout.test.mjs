@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bookletFaces, fileOrder, fitPage, insertBlankPage, moveFile, movePages, restoreBooklet, splitPages, twoUpFaces } from '../src/layout.ts';
+import {
+  bookletFaces, fileOrder, fitPage, insertBlankPage, moveFile, movePages,
+  pagePlacement, restoreBooklet, rotatePage, shiftPage, splitPages, twoUpFaces,
+} from '../src/layout.ts';
 
 function makePage(fileId, index) {
   return { id: `${fileId}:${index}`, kind: 'pdf', fileId, index, width: 210, height: 297 };
@@ -15,23 +18,44 @@ test('long-edge splits keep the other dimension and replace only selected pages 
   assert.equal(split.pages[2], untouched);
   assert.deepEqual([...split.created], ['half-1', 'half-2', 'half-3', 'half-4']);
   assert.deepEqual(split.pages.filter((page) => page.region).map((page) => [page.width, page.height, page.region]), [
-    [210, 297, { x: 0, y: 0, part: '左' }],
-    [210, 297, { x: 210, y: 0, part: '右' }],
-    [250, 195, { x: 0, y: 0, part: '上' }],
-    [250, 195, { x: 0, y: 195, part: '下' }],
+    [210, 297, { x: 0, y: 0, width: 210, height: 297, part: '左' }],
+    [210, 297, { x: 210, y: 0, width: 210, height: 297, part: '右' }],
+    [250, 195, { x: 0, y: 0, width: 250, height: 195, part: '上' }],
+    [250, 195, { x: 0, y: 195, width: 250, height: 195, part: '下' }],
   ]);
 });
 
 test('a repeated split uses the existing origin and can reverse the output order', () => {
-  const piece = { ...makePage('A', 0), region: { x: 210, y: 30, part: '右' } };
+  const piece = { ...makePage('A', 0), region: { x: 210, y: 30, width: 210, height: 297, part: '右' } };
   const blank = insertBlankPage([], 'blank')[0];
   let counter = 0;
   const split = splitPages([piece, blank], new Set([piece.id, blank.id]), 'top-bottom', true, () => `half-${++counter}`);
   assert.deepEqual(split.pages.slice(0, 2).map((page) => page.region), [
-    { x: 210, y: 178.5, part: '下' }, { x: 210, y: 30, part: '上' },
+    { x: 210, y: 178.5, width: 210, height: 148.5, part: '下' },
+    { x: 210, y: 30, width: 210, height: 148.5, part: '上' },
   ]);
   assert.deepEqual(split.pages.slice(2).map((page) => [page.kind, page.width, page.height]), [
     ['blank', blank.width, blank.height / 2], ['blank', blank.width, blank.height / 2],
+  ]);
+});
+
+test('rotation swaps the sheet sides and rotates an existing content offset', () => {
+  const page = shiftPage(makePage('A', 0), 12, -8);
+  const turned = rotatePage(page, 90);
+  assert.deepEqual([turned.width, turned.height, turned.rotation, turned.offset],
+    [297, 210, 90, { x: 8, y: 12 }]);
+  assert.deepEqual(pagePlacement(turned).region, { x: 0, y: 0, width: 210, height: 297 });
+  assert.deepEqual(rotatePage(turned, -90).offset, page.offset);
+});
+
+test('splitting a rotated shifted sheet retains the visible content of each half', () => {
+  const source = { ...makePage('A', 0), width: 420, height: 297 };
+  const transformed = shiftPage(rotatePage(source, 90), 11, 20);
+  let id = 0;
+  const result = splitPages([transformed], new Set([source.id]), 'top-bottom', false, () => `half-${++id}`);
+  assert.deepEqual(result.pages.map((part) => [part.region, part.offset]), [
+    [{ x: 0, y: 11, width: 190, height: 286, part: '上' }, { x: 11, y: 20 }],
+    [{ x: 190, y: 11, width: 210, height: 286, part: '下' }, { x: 11, y: 0 }],
   ]);
 });
 

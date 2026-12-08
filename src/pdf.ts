@@ -1,7 +1,7 @@
 import { AnnotationMode, GlobalWorkerOptions, getDocument, type PDFDocumentProxy, type PDFPageProxy } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { PDFDocument, PDFName, degrees, type PDFPage } from 'pdf-lib';
-import { bookletFaces, fitPage, twoUpFaces, type Binding, type PageRef, type PdfPageRef } from './layout.ts';
+import { PDFDocument, PDFName, clip, degrees, endPath, popGraphicsState, pushGraphicsState, rectangle, type PDFPage } from 'pdf-lib';
+import { bookletFaces, fitPage, pagePlacement, rotateRect, twoUpFaces, type Binding, type PageRef, type PdfPageRef } from './layout.ts';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 const assets = new URL('./pdfjs/', window.location.href).href;
@@ -82,23 +82,43 @@ export async function readSource(file: File): Promise<{ source: Source; pages: P
   }
 }
 
-export function preparePageCanvas(page: PDFPageProxy, ref: PdfPageRef, scale: number, canvas: HTMLCanvasElement) {
+export function renderPageCanvas(page: PDFPageProxy, ref: PdfPageRef, scale: number, canvas: HTMLCanvasElement) {
   canvas.width = Math.max(1, Math.ceil(ref.width * scale));
   canvas.height = Math.max(1, Math.ceil(ref.height * scale));
-  return page.getViewport({
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = 'white';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const { region, rotation, offset, width, height } = pagePlacement(ref);
+  if (!width || !height || offset.x >= ref.width || offset.y >= ref.height ||
+    offset.x + width <= 0 || offset.y + height <= 0) return;
+
+  const base = page.getViewport({ scale: 1 });
+  const view = rotateRect(region, base.width, base.height, rotation);
+  const viewport = page.getViewport({
     scale,
-    offsetX: -(ref.region?.x ?? 0) * scale,
-    offsetY: -(ref.region?.y ?? 0) * scale,
+    rotation: (page.rotate + rotation) % 360,
+    offsetX: (offset.x - view.x) * scale,
+    offsetY: (offset.y - view.y) * scale,
   });
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(offset.x * scale, offset.y * scale, width * scale, height * scale);
+  ctx.clip();
+  try {
+    const task = page.render({ canvas, viewport, intent: 'print', annotationMode: AnnotationMode.ENABLE });
+    return { promise: task.promise.finally(() => ctx.restore()), cancel: () => task.cancel() };
+  } catch (error) {
+    ctx.restore();
+    throw error;
+  }
 }
 
 async function printableImage(source: Source, ref: PdfPageRef, scale: number) {
   const page = await source.document.getPage(ref.index + 1);
   const resolution = Math.min(300 / 72 * scale, 8192 / Math.max(ref.width, ref.height));
   const canvas = document.createElement('canvas');
-  const viewport = preparePageCanvas(page, ref, resolution, canvas);
   try {
-    await page.render({ canvas, viewport, intent: 'print', annotationMode: AnnotationMode.ENABLE }).promise;
+    await renderPageCanvas(page, ref, resolution, canvas)?.promise;
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
     if (!blob) throw new Error('ページを画像に変換できません。');
     return await blob.arrayBuffer();
@@ -157,7 +177,7 @@ export async function exportPdf(
           });
           return;
         }
-        if (ref.region) {
+        if (ref.region || ref.rotation || ref.offset) {
           const sheet = destination.addPage([ref.width, ref.height]);
           await drawVectorPage(destination, sheet, original.getPage(ref.index), source, ref, 0, 0, 1);
           return;
@@ -202,27 +222,34 @@ async function drawVectorPage(
   x: number, y: number, scale: number,
 ) {
   if (!original.node.Contents()) return; // A blank PDF page may have no content stream.
+  const { region, rotation: turn, offset, width, height } = pagePlacement(ref);
+  if (!width || !height || offset.x >= ref.width || offset.y >= ref.height ||
+    offset.x + width <= 0 || offset.y + height <= 0) return;
   const page = await source.document.getPage(ref.index + 1);
   let [left, bottom, right, top] = page.view;
   if (ref.region) {
     const viewport = page.getViewport({ scale: 1 });
-    const [x0, y0] = viewport.convertToPdfPoint(ref.region.x, ref.region.y);
-    const [x1, y1] = viewport.convertToPdfPoint(ref.region.x + ref.width, ref.region.y + ref.height);
+    const [x0, y0] = viewport.convertToPdfPoint(region.x, region.y);
+    const [x1, y1] = viewport.convertToPdfPoint(region.x + region.width, region.y + region.height);
     left = Math.min(x0, x1);
     bottom = Math.min(y0, y1);
     right = Math.max(x0, x1);
     top = Math.max(y0, y1);
   }
   const embedded = await destination.embedPage(original, { left, bottom, right, top });
-  const rotation = page.rotate;
+  const rotation = (page.rotate + turn) % 360;
   const outputScale = scale * page.userUnit;
 
   // PDF rotation is clockwise. The offsets put the rotated bounding box back in its slot.
+  if (ref.offset) {
+    sheet.pushOperators(pushGraphicsState(), rectangle(x, y, ref.width * scale, ref.height * scale), clip(), endPath());
+  }
   sheet.drawPage(embedded, {
-    x: x + (rotation === 180 || rotation === 270 ? ref.width * scale : 0),
-    y: y + (rotation === 90 || rotation === 180 ? ref.height * scale : 0),
+    x: x + (offset.x + (rotation === 180 || rotation === 270 ? width : 0)) * scale,
+    y: y + (ref.height - offset.y - height + (rotation === 90 || rotation === 180 ? height : 0)) * scale,
     xScale: outputScale,
     yScale: outputScale,
     rotate: degrees(-rotation),
   });
+  if (ref.offset) sheet.pushOperators(popGraphicsState());
 }

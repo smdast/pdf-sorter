@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentProps, type CSSProperties, type DragEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   closestCenter, DndContext, DragOverlay, KeyboardSensor, PointerSensor, pointerWithin, useDroppable,
@@ -10,25 +10,33 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import { Button, Menu, Progress, Toolbar } from 'glisse';
 import {
-  ArrowDown, ArrowUp, BookOpen, Columns2, Download, Files, FileText, GripVertical, Layers3, Plus,
-  Redo2, Trash2, Undo2, Upload, X,
+  ArrowDown, ArrowUp, BookOpen, Columns2, Download, FilePlus, Files, FileText, FolderOpen,
+  GripVertical, Layers3, ListChecks, ListX, Move, Redo2, RotateCcw, RotateCw, Trash2, Undo2, Upload, X,
 } from 'lucide-react';
 import {
-  fileOrder, insertBlankPage, moveFile, movePages, restoreBooklet, splitPages,
-  type Binding, type BookletFormat, type PageRef, type SplitDirection,
+  fileOrder, insertBlankPage, moveFile, movePages, restoreBooklet, rotatePage, shiftPage, splitPages,
+  type Binding, type BookletFormat, type PageRef, type PdfPageRef, type SplitDirection,
 } from './layout.ts';
 import { readSource, type BookletInfo, type Source } from './pdf.ts';
 import { Thumbnail } from './Thumbnail.tsx';
 import { ExportModal } from './ExportModal.tsx';
 import { SplitModal } from './SplitModal.tsx';
 import { RestoreModal } from './RestoreModal.tsx';
+import { MarginModal } from './MarginModal.tsx';
 import { useMarquee } from './useMarquee.ts';
 import './style.css';
 
 type ItemKind = 'file' | 'page';
 type DragItem = { id: string; kind: ItemKind };
 type History = { past: PageRef[][]; current: PageRef[]; future: PageRef[][] };
-type Operation = { previous?: () => void; next?: () => void; split?: () => void; remove: () => void };
+type Operation = {
+  previous?: () => void;
+  next?: () => void;
+  split?: () => void;
+  rotate?: (angle: 90 | -90) => void;
+  margin?: () => void;
+  remove: () => void;
+};
 const trashId = 'trash';
 const colorCount = 6;
 
@@ -46,9 +54,18 @@ function Actions({ name, operation }: { name: string; operation: Operation }) {
     { label: '前へ移動', icon: <ArrowUp />, onSelect: operation.previous, disabled: !operation.previous },
     { label: '後ろへ移動', icon: <ArrowDown />, onSelect: operation.next, disabled: !operation.next },
     ...(operation.split ? [{ label: '2分割', icon: <Columns2 />, onSelect: operation.split }] : []),
+    ...(operation.rotate ? [
+      { label: '左に回転', icon: <RotateCcw />, onSelect: () => operation.rotate?.(-90) },
+      { label: '右に回転', icon: <RotateCw />, onSelect: () => operation.rotate?.(90) },
+    ] : []),
+    ...(operation.margin ? [{ label: '余白調整', icon: <Move />, onSelect: operation.margin }] : []),
     'separator',
     { label: '削除', icon: <Trash2 />, onSelect: operation.remove, destructive: true },
   ]} />;
+}
+
+function ToolButton({ label, ...props }: ComponentProps<typeof Button> & { label: string }) {
+  return <Button size="sm" aria-label={label} title={label} {...props} />;
 }
 
 function FileRow({ source, count, order, operation, disabled, mark }: {
@@ -160,6 +177,7 @@ function App() {
   const [exportOpen, setExportOpen] = useState(false);
   const [splitTargets, setSplitTargets] = useState<PageRef[] | null>(null);
   const [restoreRequest, setRestoreRequest] = useState<{ pages: PageRef[]; book?: BookletInfo } | null>(null);
+  const [marginTargets, setMarginTargets] = useState<PdfPageRef[] | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const selectionAnchor = useRef<string | null>(null);
   const sources = useRef(new Map<string, Source>()).current;
@@ -175,7 +193,7 @@ function App() {
   const pages = history.current;
   const files = fileOrder(pages);
   const pageIds = pages.map((page) => page.id);
-  const disabled = Boolean(importing || exportOpen || splitTargets || restoreRequest);
+  const disabled = Boolean(importing || exportOpen || splitTargets || restoreRequest || marginTargets);
   const marquee = useMarquee(selected, replaceSelection, disabled || Boolean(dragItem));
   const visibleSelection = marquee.frame?.ids ?? selected;
   const groupDragging = dragItem?.kind === 'page' && selected.size > 1 && selected.has(dragItem.id);
@@ -183,6 +201,8 @@ function App() {
   const lastSelected = pageIds.findLastIndex((id) => selected.has(id));
   const previousPage = firstSelected > 0 ? pageIds[firstSelected - 1] : undefined;
   const nextPage = lastSelected >= 0 ? pageIds[lastSelected + 1] : undefined;
+  const hasSelectedPdf = pages.some((page) => page.kind === 'pdf' && selected.has(page.id));
+  const selectedAll = pages.length > 0 && selected.size === pages.length;
   const counts = new Map<string, number>();
   for (const page of pages) {
     if (page.kind === 'pdf') counts.set(page.fileId, (counts.get(page.fileId) ?? 0) + 1);
@@ -299,7 +319,8 @@ function App() {
     const first = targets[0];
     const source = first?.kind === 'pdf' ? sources.get(first.fileId) : undefined;
     const completeSource = source?.document.numPages === targets.length && targets.every((page, index) =>
-      page.kind === 'pdf' && page.fileId === source.id && page.index === index && !page.region);
+      page.kind === 'pdf' && page.fileId === source.id && page.index === index &&
+      !page.region && !page.rotation && !page.offset);
     setRestoreRequest({ pages: targets, book: completeSource ? source?.booklet : undefined });
   }
 
@@ -326,6 +347,26 @@ function App() {
     replaceSelection(split.created);
     setSplitTargets(null);
     setNotice(`${ids.size}ページを${split.created.size}ページに分割しました`);
+  }
+
+  function rotatePages(ids: ReadonlySet<string>, angle: 90 | -90) {
+    if (disabled || !ids.size) return;
+    commit((current) => current.map((page) => ids.has(page.id) ? rotatePage(page, angle) : page));
+    setNotice(`${ids.size}ページを${angle === 90 ? '右' : '左'}に90°回転しました`);
+  }
+
+  function openMargins(ids: ReadonlySet<string>) {
+    if (disabled) return;
+    const targets = pages.filter((page): page is PdfPageRef => page.kind === 'pdf' && ids.has(page.id));
+    if (targets.length) setMarginTargets(targets);
+  }
+
+  function applyMargins(x: number, y: number) {
+    if (!marginTargets) return;
+    const ids = new Set(marginTargets.map((page) => page.id));
+    commit((current) => current.map((page) => page.kind === 'pdf' && ids.has(page.id) ? shiftPage(page, x, y) : page));
+    setMarginTargets(null);
+    setNotice(`${ids.size}ページの余白を調整しました`);
   }
 
   function removePages(ids: ReadonlySet<string>) {
@@ -360,13 +401,15 @@ function App() {
     }
   }
 
-  function operations(id: string, kind: ItemKind, order: string[]): Operation {
+  function operations(id: string, kind: ItemKind, order: string[], canShift = false): Operation {
     const index = order.indexOf(id);
     const item = { id, kind };
     return {
       previous: index > 0 ? () => move(item, order[index - 1]) : undefined,
       next: index < order.length - 1 ? () => move(item, order[index + 1]) : undefined,
       split: kind === 'page' ? () => openSplit(id) : undefined,
+      rotate: kind === 'page' ? (angle) => rotatePages(new Set([id]), angle) : undefined,
+      margin: canShift ? () => openMargins(new Set([id])) : undefined,
       remove: () => remove(item),
     };
   }
@@ -488,32 +531,36 @@ function App() {
             <div className="identity"><span className="brand-mark"><Layers3 size={22} strokeWidth={1.9} /></span>
               <h1>PDF並べ替え</h1>
             </div>
+            <Button variant="filled" icon={<Download />} onClick={openExport} disabled={disabled || !pages.length}>書き出し</Button>
           </div>
         </header>
         <div className="tool-strip" data-glisse-backdrop>
           <Toolbar className="editing-toolbar" aria-label="編集ツール" items={[
-            [
-              { label: '元に戻す', icon: <Undo2 />, onSelect: undo, disabled: disabled || !history.past.length },
-              { label: 'やり直す', icon: <Redo2 />, onSelect: redo, disabled: disabled || !history.future.length },
-            ],
-            <Button key="add" size="sm" icon={<Plus />} onClick={chooseFiles} disabled={disabled}>PDFを追加</Button>,
-            <Button key="export" size="sm" variant="filled" icon={<Download />} onClick={openExport} disabled={disabled || !pages.length}>書き出し</Button>,
-            <div className="toolbar-selection" role="group" aria-label="ページの一括操作" key="selection">
-              <Button size="sm" onClick={toggleAll} disabled={disabled || !pages.length}>
-                {pages.length > 0 && selected.size === pages.length ? '選択解除' : 'すべて選択'}
-              </Button>
+            <div className="toolbar-group" role="group" aria-label="履歴とファイル" key="history">
+              <ToolButton label="元に戻す" icon={<Undo2 />} onClick={undo} disabled={disabled || !history.past.length} />
+              <ToolButton label="やり直す" icon={<Redo2 />} onClick={redo} disabled={disabled || !history.future.length} />
+              <ToolButton label="PDFを追加" icon={<FolderOpen />} onClick={chooseFiles} disabled={disabled} />
+            </div>,
+            <div className="toolbar-group" role="group" aria-label="ページの一括操作" key="selection">
+              <ToolButton label={selectedAll ? '選択解除' : 'すべて選択'} icon={selectedAll ? <ListX /> : <ListChecks />}
+                onClick={toggleAll} disabled={disabled || !pages.length} />
               <span className="selection-count" aria-live="polite">{visibleSelection.size}ページ選択</span>
-              <Button size="sm" icon={<ArrowUp />} aria-label="選択したページを前へ" title="選択したページを前へ"
+              <ToolButton label="選択したページを前へ" icon={<ArrowUp />}
                 disabled={disabled || !previousPage} onClick={() => previousPage && moveGroup(selected, previousPage, false)} />
-              <Button size="sm" icon={<ArrowDown />} aria-label="選択したページを後ろへ" title="選択したページを後ろへ"
+              <ToolButton label="選択したページを後ろへ" icon={<ArrowDown />}
                 disabled={disabled || !nextPage} onClick={() => nextPage && moveGroup(selected, nextPage, true)} />
-              <Button size="sm" icon={<Trash2 />} aria-label="選択したページを削除" title="選択したページを削除" destructive
+              <ToolButton label="選択したページを削除" icon={<Trash2 />} destructive
                 disabled={disabled || !selected.size} onClick={() => removePages(selected)} />
             </div>,
-            <div className="toolbar-page-actions" role="group" aria-label="ページ編集" key="pages">
-              <Button size="sm" icon={<Plus />} onClick={addBlank} disabled={disabled}>白紙を挿入</Button>
-              <Button size="sm" icon={<Columns2 />} onClick={() => openSplit()} disabled={disabled || !pages.length}>2分割</Button>
-              <Button size="sm" icon={<BookOpen />} onClick={openRestore} disabled={disabled || !pages.length}>冊子順を戻す</Button>
+            <div className="toolbar-group" role="group" aria-label="ページ編集" key="pages">
+              <ToolButton label="白紙を挿入" icon={<FilePlus />} onClick={addBlank} disabled={disabled} />
+              <ToolButton label="2分割" icon={<Columns2 />} onClick={() => openSplit()} disabled={disabled || !pages.length} />
+              <ToolButton label="冊子順を戻す" icon={<BookOpen />} onClick={openRestore} disabled={disabled || !pages.length} />
+            </div>,
+            <div className="toolbar-group" role="group" aria-label="回転と余白" key="transforms">
+              <ToolButton label="左に回転" icon={<RotateCcw />} onClick={() => rotatePages(selected, -90)} disabled={disabled || !selected.size} />
+              <ToolButton label="右に回転" icon={<RotateCw />} onClick={() => rotatePages(selected, 90)} disabled={disabled || !selected.size} />
+              <ToolButton label="余白調整" icon={<Move />} onClick={() => openMargins(selected)} disabled={disabled || !hasSelectedPdf} />
             </div>,
           ]} />
         </div>
@@ -571,7 +618,7 @@ function App() {
                       order={page.kind === 'pdf' ? palette.get(page.fileId) : undefined} disabled={disabled}
                       selected={visibleSelection.has(page.id)} groupDragging={groupDragging}
                       onSelect={(range, toggle) => selectPage(page.id, range, toggle)}
-                      operation={operations(page.id, 'page', pageIds)} mark={mark(page.id, 'page', pageIds)} />)}
+                      operation={operations(page.id, 'page', pageIds, page.kind === 'pdf')} mark={mark(page.id, 'page', pageIds)} />)}
                   </ol>
                 </SortableContext>
                 {marquee.frame && <div className="page-marquee" style={marquee.frame.box} aria-hidden="true" />}
@@ -595,6 +642,8 @@ function App() {
         onClose={() => setSplitTargets(null)} onSplit={applySplit} />}
       {restoreRequest && <RestoreModal pages={restoreRequest.pages} sources={sources} book={restoreRequest.book}
         onClose={() => setRestoreRequest(null)} onRestore={applyRestore} />}
+      {marginTargets && <MarginModal pages={marginTargets} source={sources.get(marginTargets[0].fileId)!}
+        onClose={() => setMarginTargets(null)} onApply={applyMargins} />}
     </div>
   );
 }

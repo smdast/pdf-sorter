@@ -4,11 +4,17 @@ interface PageGeometry {
   height: number;
 }
 
+interface Point { x: number; y: number }
+interface Rect extends Point { width: number; height: number }
+export type QuarterTurn = 0 | 90 | 180 | 270;
+
 export interface PdfPageRef extends PageGeometry {
   kind: 'pdf';
   fileId: string;
   index: number;
-  region?: { x: number; y: number; part: '左' | '右' | '上' | '下' };
+  region?: Rect & { part: '左' | '右' | '上' | '下' };
+  rotation?: QuarterTurn;
+  offset?: Point;
 }
 
 interface BlankPageRef extends PageGeometry {
@@ -20,6 +26,50 @@ export type Binding = 'left' | 'right';
 export type Face = [PageRef | null, PageRef | null];
 export type SplitDirection = 'auto' | 'left-right' | 'top-bottom';
 export type BookletFormat = 'spreads' | 'single';
+
+export function rotateRect(rect: Rect, width: number, height: number, angle: QuarterTurn): Rect {
+  const { x, y, width: w, height: h } = rect;
+  switch (angle) {
+    case 90: return { x: height - y - h, y: x, width: h, height: w };
+    case 180: return { x: width - x - w, y: height - y - h, width: w, height: h };
+    case 270: return { x: y, y: width - x - w, width: h, height: w };
+    default: return rect;
+  }
+}
+
+export function pagePlacement(page: PdfPageRef) {
+  const rotation = page.rotation ?? 0;
+  const swapsSides = rotation % 180 !== 0;
+  const region: Rect = page.region ?? {
+    x: 0, y: 0,
+    width: swapsSides ? page.height : page.width,
+    height: swapsSides ? page.width : page.height,
+  };
+  const offset = page.offset ?? { x: 0, y: 0 };
+  return {
+    rotation, region, offset,
+    width: swapsSides ? region.height : region.width,
+    height: swapsSides ? region.width : region.height,
+  };
+}
+
+export function rotatePage(page: PageRef, angle: 90 | -90): PageRef {
+  const rotated = { width: page.height, height: page.width };
+  if (page.kind === 'blank') return { ...page, ...rotated };
+  const { rotation, offset: { x, y } } = pagePlacement(page);
+  return {
+    ...page,
+    ...rotated,
+    rotation: ((rotation + angle + 360) % 360) as QuarterTurn,
+    offset: page.offset ? (angle === 90 ? { x: -y, y: x } : { x: y, y: -x }) : undefined,
+  };
+}
+
+export function shiftPage(page: PdfPageRef, x: number, y: number): PdfPageRef {
+  const current = page.offset ?? { x: 0, y: 0 };
+  const offset = { x: current.x + x, y: current.y + y };
+  return { ...page, offset: offset.x || offset.y ? offset : undefined };
+}
 
 export function splitsLeftRight(page: PageRef, direction: SplitDirection): boolean {
   return direction === 'left-right' || (direction === 'auto' && page.width >= page.height);
@@ -45,16 +95,32 @@ function splitPage(page: PageRef, leftRight: boolean, createId: () => string): P
   return ([0, 1] as const).map((half) => {
     const id = createId();
     if (page.kind === 'blank') return { ...page, id, width, height };
+    const placement = pagePlacement(page);
+    const slotX = leftRight ? half * width : 0;
+    const slotY = leftRight ? 0 : half * height;
+    const left = Math.max(slotX, placement.offset.x);
+    const top = Math.max(slotY, placement.offset.y);
+    const right = Math.min(slotX + width, placement.offset.x + placement.width);
+    const bottom = Math.min(slotY + height, placement.offset.y + placement.height);
+    const fragment = rotateRect({
+      x: left - placement.offset.x,
+      y: top - placement.offset.y,
+      width: Math.max(0, right - left),
+      height: Math.max(0, bottom - top),
+    }, placement.width, placement.height, ((360 - placement.rotation) % 360) as QuarterTurn);
     return {
       ...page,
       id,
       width,
       height,
       region: {
-        x: (page.region?.x ?? 0) + (leftRight ? half * width : 0),
-        y: (page.region?.y ?? 0) + (leftRight ? 0 : half * height),
+        x: placement.region.x + fragment.x,
+        y: placement.region.y + fragment.y,
+        width: fragment.width,
+        height: fragment.height,
         part: labels[half],
       },
+      offset: left === slotX && top === slotY ? undefined : { x: left - slotX, y: top - slotY },
     };
   });
 }

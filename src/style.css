@@ -65,6 +65,8 @@ ol, ul { margin: 0; padding: 0; }
   min-height: 57px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 .identity { display: flex; align-items: center; gap: 11px; }
 .brand-mark {
@@ -79,7 +81,7 @@ ol, ul { margin: 0; padding: 0; }
 }
 .identity h1 { font-size: 18px; font-weight: 720; letter-spacing: .01em; white-space: nowrap; }
 .editing-toolbar { flex-wrap: wrap; padding-block: 8px; }
-.toolbar-selection, .toolbar-page-actions { display: flex; align-items: center; gap: 4px; }
+.toolbar-group { display: flex; align-items: center; gap: 4px; }
 
 .workspace {
   display: grid;
@@ -376,6 +378,7 @@ ol, ul { margin: 0; padding: 0; }
   font: 650 12px/1 "Segoe UI", sans-serif;
 }
 .split-size { text-align: center; color: var(--secondary); font-size: 12px; }
+.margin-fields .lg-input { width: 132px; }
 .restore-dialog { --lg-modal-width: 490px; }
 .restore-hint { color: var(--secondary); font-size: 13px; line-height: 1.55; }
 .restore-proof {

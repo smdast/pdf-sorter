@@ -19,6 +19,7 @@ export type PageRef = PdfPageRef | BlankPageRef;
 export type Binding = 'left' | 'right';
 export type Face = [PageRef | null, PageRef | null];
 export type SplitDirection = 'auto' | 'left-right' | 'top-bottom';
+export type BookletFormat = 'spreads' | 'single';
 
 export function splitsLeftRight(page: PageRef, direction: SplitDirection): boolean {
   return direction === 'left-right' || (direction === 'auto' && page.width >= page.height);
@@ -30,29 +31,32 @@ export function splitPages(
   const created = new Set<string>();
   const next = pages.flatMap((page): PageRef[] => {
     if (!ids.has(page.id)) return [page];
-    const leftRight = splitsLeftRight(page, direction);
-    const width = leftRight ? page.width / 2 : page.width;
-    const height = leftRight ? page.height : page.height / 2;
-    const labels = leftRight ? ['左', '右'] as const : ['上', '下'] as const;
-    const parts = ([0, 1] as const).map((half): PageRef => {
-      const id = createId();
-      created.add(id);
-      if (page.kind === 'blank') return { ...page, id, width, height };
-      return {
-        ...page,
-        id,
-        width,
-        height,
-        region: {
-          x: (page.region?.x ?? 0) + (leftRight ? half * width : 0),
-          y: (page.region?.y ?? 0) + (leftRight ? 0 : half * height),
-          part: labels[half],
-        },
-      };
-    });
+    const parts = splitPage(page, splitsLeftRight(page, direction), createId);
+    for (const part of parts) created.add(part.id);
     return reverse ? parts.reverse() : parts;
   });
   return { pages: next, created };
+}
+
+function splitPage(page: PageRef, leftRight: boolean, createId: () => string): PageRef[] {
+  const width = leftRight ? page.width / 2 : page.width;
+  const height = leftRight ? page.height : page.height / 2;
+  const labels = leftRight ? ['左', '右'] as const : ['上', '下'] as const;
+  return ([0, 1] as const).map((half) => {
+    const id = createId();
+    if (page.kind === 'blank') return { ...page, id, width, height };
+    return {
+      ...page,
+      id,
+      width,
+      height,
+      region: {
+        x: (page.region?.x ?? 0) + (leftRight ? half * width : 0),
+        y: (page.region?.y ?? 0) + (leftRight ? 0 : half * height),
+        part: labels[half],
+      },
+    };
+  });
 }
 
 export function fileOrder(pages: readonly PageRef[]): string[] {
@@ -95,20 +99,35 @@ export function moveFile(pages: PageRef[], id: string, targetId: string): PageRe
   return [...remaining.slice(0, position), ...moving, ...remaining.slice(position)];
 }
 
-export function bookletFaces(pages: readonly PageRef[], binding: Binding): Face[] {
-  const paddedCount = Math.ceil(pages.length / 4) * 4;
-  const faces: Face[] = [];
-  const pair = (left: number, right: number): Face => {
-    const slots: Face = [pages[left] ?? null, pages[right] ?? null];
-    return binding === 'right' ? [slots[1], slots[0]] : slots;
-  };
-
+function bookletSlots(paddedCount: number, binding: Binding): [number, number][] {
+  const faces: [number, number][] = [];
+  const pair = (left: number, right: number): [number, number] =>
+    binding === 'right' ? [right, left] : [left, right];
   for (let sheet = 0; sheet < paddedCount / 4; sheet += 1) {
     const offset = 2 * sheet;
     faces.push(pair(paddedCount - 1 - offset, offset));
     faces.push(pair(offset + 1, paddedCount - 2 - offset));
   }
   return faces;
+}
+
+export function bookletFaces(pages: readonly PageRef[], binding: Binding): Face[] {
+  const paddedCount = Math.ceil(pages.length / 4) * 4;
+  return bookletSlots(paddedCount, binding).map(([left, right]) => [pages[left] ?? null, pages[right] ?? null]);
+}
+
+export function restoreBooklet(
+  pages: readonly PageRef[], format: BookletFormat, binding: Binding, padding: number, createId: () => string,
+): PageRef[] {
+  const count = pages.length * (format === 'spreads' ? 2 : 1);
+  if (!count || count % 4 !== 0 || !Number.isInteger(padding) || padding < 0 || padding > 3) return [];
+
+  const printOrder = format === 'spreads' ? pages.flatMap((page) => splitPage(page, true, createId)) : pages;
+  const readingOrder = new Array<PageRef>(count);
+  bookletSlots(count, binding).flat().forEach((readingIndex, slotIndex) => {
+    readingOrder[readingIndex] = printOrder[slotIndex];
+  });
+  return readingOrder.slice(0, count - padding);
 }
 
 export function fitPage(page: Pick<PageRef, 'width' | 'height'>, width: number, height: number) {

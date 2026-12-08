@@ -10,14 +10,18 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import { Button, Menu, Progress, Toolbar } from 'glisse';
 import {
-  ArrowDown, ArrowUp, Columns2, Download, Files, FileText, GripVertical, Layers3, Plus,
+  ArrowDown, ArrowUp, BookOpen, Columns2, Download, Files, FileText, GripVertical, Layers3, Plus,
   Redo2, Trash2, Undo2, Upload, X,
 } from 'lucide-react';
-import { fileOrder, insertBlankPage, moveFile, movePages, splitPages, type PageRef, type SplitDirection } from './layout.ts';
-import { readSource, type Source } from './pdf.ts';
+import {
+  fileOrder, insertBlankPage, moveFile, movePages, restoreBooklet, splitPages,
+  type Binding, type BookletFormat, type PageRef, type SplitDirection,
+} from './layout.ts';
+import { readSource, type BookletInfo, type Source } from './pdf.ts';
 import { Thumbnail } from './Thumbnail.tsx';
 import { ExportModal } from './ExportModal.tsx';
 import { SplitModal } from './SplitModal.tsx';
+import { RestoreModal } from './RestoreModal.tsx';
 import { useMarquee } from './useMarquee.ts';
 import './style.css';
 
@@ -157,6 +161,7 @@ function App() {
   const [dropping, setDropping] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [splitTargets, setSplitTargets] = useState<PageRef[] | null>(null);
+  const [restoreRequest, setRestoreRequest] = useState<{ pages: PageRef[]; book?: BookletInfo } | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const selectionAnchor = useRef<string | null>(null);
   const sources = useRef(new Map<string, Source>()).current;
@@ -171,7 +176,7 @@ function App() {
   const pages = history.current;
   const files = fileOrder(pages);
   const pageIds = pages.map((page) => page.id);
-  const disabled = Boolean(importing || exportOpen || splitTargets);
+  const disabled = Boolean(importing || exportOpen || splitTargets || restoreRequest);
   const marquee = useMarquee(selected, replaceSelection, disabled || Boolean(dragItem));
   const visibleSelection = marquee.frame?.ids ?? selected;
   const groupDragging = dragItem?.kind === 'page' && selected.size > 1 && selected.has(dragItem.id);
@@ -276,6 +281,31 @@ function App() {
       : selected.size ? pages.filter((page) => selected.has(page.id))
       : pages;
     if (targets.length) setSplitTargets(targets);
+  }
+
+  function openRestore() {
+    if (disabled || !pages.length) return;
+    const targets = selected.size ? pages.filter((page) => selected.has(page.id)) : pages;
+    const first = targets[0];
+    const source = first?.kind === 'pdf' ? sources.get(first.fileId) : undefined;
+    const completeSource = source?.document.numPages === targets.length && targets.every((page, index) =>
+      page.kind === 'pdf' && page.fileId === source.id && page.index === index && !page.region);
+    setRestoreRequest({ pages: targets, book: completeSource ? source?.booklet : undefined });
+  }
+
+  function applyRestore(format: BookletFormat, binding: Binding, padding: number) {
+    if (!restoreRequest) return;
+    const restored = restoreBooklet(restoreRequest.pages, format, binding, padding, () => crypto.randomUUID());
+    if (!restored.length) return;
+
+    const targets = new Set(restoreRequest.pages.map((page) => page.id));
+    const first = pages.findIndex((page) => targets.has(page.id));
+    commit((current) => [
+      ...current.slice(0, first), ...restored, ...current.slice(first).filter((page) => !targets.has(page.id)),
+    ]);
+    replaceSelection(new Set(restored.map((page) => page.id)));
+    setRestoreRequest(null);
+    setNotice(`${restored.length}ページを読む順番に戻しました`);
   }
 
   function applySplit(direction: SplitDirection, reverse: boolean) {
@@ -494,6 +524,7 @@ function App() {
                 <Layers3 size={18} /><h2>ページ順</h2><span>{pages.length}ページ</span>
               </div>
               <div className="page-heading-actions">
+                <Button size="sm" icon={<BookOpen />} onClick={openRestore} disabled={disabled || !pages.length}>冊子順を戻す</Button>
                 <Button size="sm" icon={<Columns2 />} onClick={() => openSplit()} disabled={disabled || !pages.length}>2分割</Button>
                 <Button size="sm" icon={<Plus />} onClick={addBlank} disabled={disabled}>白紙を挿入</Button>
               </div>
@@ -550,6 +581,8 @@ function App() {
       {splitTargets && <SplitModal pages={splitTargets}
         source={splitTargets[0].kind === 'pdf' ? sources.get(splitTargets[0].fileId) : undefined}
         onClose={() => setSplitTargets(null)} onSplit={applySplit} />}
+      {restoreRequest && <RestoreModal pages={restoreRequest.pages} sources={sources} book={restoreRequest.book}
+        onClose={() => setRestoreRequest(null)} onRestore={applyRestore} />}
     </div>
   );
 }

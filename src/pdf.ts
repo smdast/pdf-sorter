@@ -11,6 +11,25 @@ export interface Source {
   file: File;
   document: PDFDocumentProxy;
   dispose: () => Promise<void>;
+  booklet?: BookletInfo;
+}
+
+export interface BookletInfo {
+  binding: Binding;
+  pages: number;
+}
+
+function readBookletInfo(document: PDFDocument): BookletInfo | undefined {
+  try {
+    const tag = /^PDF Sorter booklet v1: (left|right), ([1-9]\d*)$/.exec(document.getSubject() ?? '');
+    if (!tag) return undefined;
+    const pages = Number(tag[2]);
+    if (Number.isSafeInteger(pages) && Math.ceil(pages / 4) * 2 === document.getPageCount()) {
+      return { binding: tag[1] as Binding, pages };
+    }
+  } catch {
+    // Optional metadata should not prevent opening the PDF.
+  }
 }
 
 function openDocument(bytes: ArrayBuffer) {
@@ -53,7 +72,7 @@ export async function readSource(file: File): Promise<{ source: Source; pages: P
       }
       pages.push({ id: `${id}:${index}`, kind: 'pdf', fileId: id, index, width, height });
     }
-    return { source: { id, file, document, dispose: () => task.destroy() }, pages };
+    return { source: { id, file, document, dispose: () => task.destroy(), booklet: readBookletInfo(original) }, pages };
   } catch (error) {
     await task.destroy().catch(() => {});
     if (error instanceof Error && error.name === 'PasswordException') {
@@ -153,6 +172,7 @@ export async function exportPdf(
       });
     }
   } else {
+    destination.setSubject(`PDF Sorter booklet v1: ${mode.binding}, ${pages.length}`);
     for (const face of bookletFaces(pages, mode.binding)) {
       const sheet = destination.addPage([mode.width * 2, mode.height]);
       for (const [position, ref] of face.entries()) {

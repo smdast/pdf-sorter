@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bookletFaces, fileOrder, fitPage, insertBlankPage, moveFile, movePages, splitPages } from '../src/layout.ts';
+import { bookletFaces, fileOrder, fitPage, insertBlankPage, moveFile, movePages, restoreBooklet, splitPages } from '../src/layout.ts';
 
 function makePage(fileId, index) {
   return { id: `${fileId}:${index}`, kind: 'pdf', fileId, index, width: 210, height: 297 };
@@ -90,6 +90,33 @@ for (const [count, expected] of cases) {
     assert.deepEqual(labels(bookletFaces(pages, 'right')), expected.map(([left, right]) => [right, left]));
   });
 }
+
+test('restores a two-sheet left-bound booklet that has already been split', () => {
+  const printOrder = [8, 1, 2, 7, 6, 3, 4, 5].map((index) => makePage('booklet', index));
+  const restored = restoreBooklet(printOrder, 'single', 'left', 2, () => assert.fail('Single pages keep their ids'));
+  assert.deepEqual(restored.map((page) => page.index), [1, 2, 3, 4, 5, 6]);
+  assert.equal(restored[0], printOrder[1]);
+});
+
+test('restores right-bound spreads, splitting left/right even for narrow sheets', () => {
+  const printOrder = [0, 1, 2, 3].map((index) => makePage('booklet', index));
+  let id = 0;
+  const restored = restoreBooklet(printOrder, 'spreads', 'right', 1, () => `crop-${++id}`);
+  assert.deepEqual(restored.map((page) => [page.index, page.region.part]), [
+    [0, '左'], [1, '右'], [2, '左'], [3, '右'], [3, '左'], [2, '右'], [1, '左'],
+  ]);
+  assert.ok(restored.every((page) => page.width === 105 && page.height === 297));
+  assert.equal(new Set(restored.map((page) => page.id)).size, restored.length);
+});
+
+test('keeps authored blanks and rejects incomplete input or invalid padding', () => {
+  const printOrder = [4, 1, 2, 3].map((index) => makePage('booklet', index));
+  printOrder[2] = insertBlankPage([], 'authored-blank')[0];
+  assert.equal(restoreBooklet(printOrder, 'single', 'left', 1, () => 'unused')[1].id, 'authored-blank');
+  assert.deepEqual(restoreBooklet(printOrder.slice(0, 1), 'spreads', 'left', 0, () => 'unused'), []);
+  assert.deepEqual(restoreBooklet(printOrder.slice(0, 3), 'single', 'left', 0, () => 'unused'), []);
+  assert.deepEqual(restoreBooklet(printOrder, 'single', 'left', 4, () => 'unused'), []);
+});
 
 test('mixed page sizes shrink proportionally and center, with no enlargement', () => {
   assert.deepEqual(fitPage({ width: 200, height: 100 }, 100, 150),
